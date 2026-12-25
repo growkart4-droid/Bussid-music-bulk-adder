@@ -11,3 +11,6 @@ val BussidShapes = Shapes(
     large = RoundedCornerShape(22.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
+
+/** Standard pill shape for status badges, format counters, and segmented controls. */
+val PillShape = RoundedCornerShape(50)

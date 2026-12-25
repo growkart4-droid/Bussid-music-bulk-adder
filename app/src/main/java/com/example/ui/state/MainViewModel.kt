@@ -10,6 +10,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.data.manifest.ManifestManager
 import com.example.data.model.ChunkOption
+import com.example.data.model.CollisionPolicy
+import com.example.data.model.CollisionRiskReport
 import com.example.data.model.ImportBatchManifest
 import com.example.data.model.ImportJobProgress
 import com.example.data.model.ImportJobRequest
@@ -17,8 +19,13 @@ import com.example.data.model.RollbackResult
 import com.example.data.model.SourceType
 import com.example.data.model.StorageStats
 import com.example.data.preferences.ThemePreferences
+import com.example.BuildConfig
 import com.example.data.storage.FilenameSanitizer
 import com.example.data.storage.StorageRepository
+import com.example.data.update.AppUpdateChecker
+import com.example.data.update.AvailableUpdate
+import com.example.data.update.UpdateCheckResult
+import com.example.data.update.UpdateSettings
 import com.example.service.BulkImportService
 import com.example.service.ImportController
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -46,9 +53,12 @@ data class ImportSetupUiState(
     val playlistInput: String = "Highway Mix",
     val deduplicateBySha256: Boolean = true,
     val sanitizeFilenames: Boolean = true,
+    val collisionPolicy: CollisionPolicy = CollisionPolicy.RENAME_SUFFIX,
+    val riskReport: CollisionRiskReport? = null,
     val chunkOption: ChunkOption = ChunkOption.CHUNK_50,
     val existingPlaylists: List<String> = emptyList(),
     val notificationPermissionDenied: Boolean = false,
+    val sharedAudioReadGranted: Boolean = false,
     val validationMessage: String? = null
 ) {
     val sanitizedPlaylistName: String
@@ -86,12 +96,29 @@ class MainViewModel(
     private val storageRepository: StorageRepository,
     private val importController: ImportController,
     private val themePreferences: ThemePreferences,
+    private val appUpdateChecker: AppUpdateChecker,
     val processorName: String
 ) : ViewModel() {
+
+    val currentVersionName: String = BuildConfig.VERSION_NAME
 
     private val _storageStats = MutableStateFlow(StorageStats())
     private val _setupState = MutableStateFlow(ImportSetupUiState())
     val setupState: StateFlow<ImportSetupUiState> = _setupState.asStateFlow()
+
+    // Cached candidate (displayName, mimeType) pairs for instant re-evaluation when playlist/toggle changes.
+    private var lastCandidates: List<Pair<String, String?>> = emptyList()
+
+    private val _updateResult = MutableStateFlow<UpdateCheckResult>(UpdateCheckResult.Idle)
+    val updateResult: StateFlow<UpdateCheckResult> = _updateResult.asStateFlow()
+
+    private val _activeUpdateDialog = MutableStateFlow<AvailableUpdate?>(null)
+    val activeUpdateDialog: StateFlow<AvailableUpdate?> = _activeUpdateDialog.asStateFlow()
+
+    val updateSettings: StateFlow<UpdateSettings> = appUpdateChecker.settings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UpdateSettings())
+
+    private var didAutoCheckThisSession = false
 
     private val _rollingBackBatchId = MutableStateFlow<String?>(null)
     val rollingBackBatchId: StateFlow<String?> = _rollingBackBatchId.asStateFlow()
@@ -141,6 +168,59 @@ class MainViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            // Auto-check GitHub Releases once per app session when configured and enabled.
+            appUpdateChecker.settings.collect { settings ->
+                if (!didAutoCheckThisSession && settings.autoCheckEnabled && settings.githubRepo.isNotBlank()) {
+                    didAutoCheckThisSession = true
+                    checkForUpdates(autoPrompt = true)
+                }
+            }
+        }
+    }
+
+    fun checkForUpdates(autoPrompt: Boolean = false) {
+        val repo = updateSettings.value.githubRepo
+        if (repo.isBlank()) {
+            _updateResult.value = UpdateCheckResult.NotConfigured
+            return
+        }
+        if (_updateResult.value is UpdateCheckResult.Checking) return
+        _updateResult.value = UpdateCheckResult.Checking
+        viewModelScope.launch {
+            val result = appUpdateChecker.checkLatestRelease(repo, currentVersionName)
+            _updateResult.value = result
+            if (result is UpdateCheckResult.UpdateFound) {
+                if (autoPrompt || _activeUpdateDialog.value == null) {
+                    _activeUpdateDialog.value = result.update
+                }
+            }
+        }
+    }
+
+    fun saveUpdateSettings(repo: String, autoCheck: Boolean) {
+        viewModelScope.launch {
+            val res = appUpdateChecker.saveSettings(repo, autoCheck)
+            if (res.isFailure) {
+                _events.emit(UiEvent.ShowMessage(res.exceptionOrNull()?.message ?: "Invalid repository."))
+                return@launch
+            }
+            val savedRepo = res.getOrDefault("")
+            if (savedRepo.isBlank()) {
+                _updateResult.value = UpdateCheckResult.NotConfigured
+                _events.emit(UiEvent.ShowMessage("Update check repo cleared."))
+            } else {
+                checkForUpdates(autoPrompt = true)
+            }
+        }
+    }
+
+    fun openUpdateDialog(update: AvailableUpdate) {
+        _activeUpdateDialog.value = update
+    }
+
+    fun dismissUpdateDialog() {
+        _activeUpdateDialog.value = null
     }
 
     fun refreshStorageStats() {
@@ -157,12 +237,14 @@ class MainViewModel(
 
     fun selectSourceType(type: SourceType) {
         if (_setupState.value.sourceType == type) return
+        lastCandidates = emptyList()
         _setupState.update {
             it.copy(
                 sourceType = type,
                 selectedUris = emptyList(),
                 sourceLabel = "",
                 detectedTrackCount = 0,
+                riskReport = null,
                 isScanningSelection = false,
                 validationMessage = null
             )
@@ -170,7 +252,6 @@ class MainViewModel(
     }
 
     fun onFolderSelected(context: Context, treeUri: Uri) {
-        // Request persistable read grant so the foreground service stays authorized across pauses.
         runCatching {
             context.contentResolver.takePersistableUriPermission(
                 treeUri,
@@ -187,6 +268,7 @@ class MainViewModel(
                 selectedUris = listOf(treeUri.toString()),
                 sourceLabel = label,
                 detectedTrackCount = 0,
+                riskReport = null,
                 isScanningSelection = true,
                 validationMessage = null
             )
@@ -194,12 +276,23 @@ class MainViewModel(
 
         viewModelScope.launch {
             val found = storageRepository.scanFolderTree(treeUri)
+            lastCandidates = found.map { it.originalName to it.mimeType }
+            val report = if (found.isNotEmpty()) {
+                storageRepository.buildCollisionRiskReport(
+                    candidates = lastCandidates,
+                    sanitizedPlaylist = _setupState.value.sanitizedPlaylistName,
+                    sanitizeFilenames = _setupState.value.sanitizeFilenames,
+                    hasSharedAudioReadPermission = _setupState.value.sharedAudioReadGranted
+                )
+            } else null
+
             _setupState.update {
                 it.copy(
                     detectedTrackCount = found.size,
+                    riskReport = report,
                     isScanningSelection = false,
                     validationMessage = if (found.isEmpty()) {
-                        "No .mp3 or .m4a files found in this folder."
+                        "No supported audio files found (verified: .mp3, .ogg, .wav, .aif, .aiff)."
                     } else null
                 )
             }
@@ -222,9 +315,26 @@ class MainViewModel(
                 selectedUris = uris.map(Uri::toString),
                 sourceLabel = "${uris.size} selected file(s)",
                 detectedTrackCount = uris.size,
-                isScanningSelection = false,
+                riskReport = null,
+                isScanningSelection = true,
                 validationMessage = null
             )
+        }
+        viewModelScope.launch {
+            val described = storageRepository.describeDocumentUris(uris)
+            lastCandidates = described.map { it.originalName to it.mimeType }
+            val report = storageRepository.buildCollisionRiskReport(
+                candidates = lastCandidates,
+                sanitizedPlaylist = _setupState.value.sanitizedPlaylistName,
+                sanitizeFilenames = _setupState.value.sanitizeFilenames,
+                hasSharedAudioReadPermission = _setupState.value.sharedAudioReadGranted
+            )
+            _setupState.update {
+                it.copy(
+                    riskReport = report,
+                    isScanningSelection = false
+                )
+            }
         }
     }
 
@@ -243,26 +353,53 @@ class MainViewModel(
                 selectedUris = listOf(zipUri.toString()),
                 sourceLabel = label,
                 detectedTrackCount = 0,
+                riskReport = null,
                 isScanningSelection = true,
                 validationMessage = null
             )
         }
         viewModelScope.launch {
-            val count = storageRepository.countAudioEntriesInZip(zipUri)
+            val names = storageRepository.scanZipAudioEntries(zipUri)
+            lastCandidates = names.map { it to FilenameSanitizer.canonicalMimeType(it, null) }
+            val report = if (names.isNotEmpty()) {
+                storageRepository.buildCollisionRiskReport(
+                    candidates = lastCandidates,
+                    sanitizedPlaylist = _setupState.value.sanitizedPlaylistName,
+                    sanitizeFilenames = _setupState.value.sanitizeFilenames,
+                    hasSharedAudioReadPermission = _setupState.value.sharedAudioReadGranted
+                )
+            } else null
+
             _setupState.update {
                 it.copy(
-                    detectedTrackCount = count,
+                    detectedTrackCount = names.size,
+                    riskReport = report,
                     isScanningSelection = false,
-                    validationMessage = if (count == 0) {
-                        "No .mp3 or .m4a entries detected inside this ZIP archive."
+                    validationMessage = if (names.isEmpty()) {
+                        "No recognized audio entries detected inside this ZIP archive."
                     } else null
                 )
             }
         }
     }
 
+    private fun refreshRiskReport() {
+        if (lastCandidates.isEmpty()) return
+        val snapshot = _setupState.value
+        viewModelScope.launch {
+            val report = storageRepository.buildCollisionRiskReport(
+                candidates = lastCandidates,
+                sanitizedPlaylist = snapshot.sanitizedPlaylistName,
+                sanitizeFilenames = snapshot.sanitizeFilenames,
+                hasSharedAudioReadPermission = snapshot.sharedAudioReadGranted
+            )
+            _setupState.update { it.copy(riskReport = report) }
+        }
+    }
+
     fun updatePlaylistName(value: String) {
         _setupState.update { it.copy(playlistInput = value) }
+        refreshRiskReport()
     }
 
     fun setDeduplicateBySha256(enabled: Boolean) {
@@ -271,6 +408,11 @@ class MainViewModel(
 
     fun setSanitizeFilenames(enabled: Boolean) {
         _setupState.update { it.copy(sanitizeFilenames = enabled) }
+        refreshRiskReport()
+    }
+
+    fun setCollisionPolicy(policy: CollisionPolicy) {
+        _setupState.update { it.copy(collisionPolicy = policy) }
     }
 
     fun setChunkOption(option: ChunkOption) {
@@ -279,6 +421,11 @@ class MainViewModel(
 
     fun setNotificationPermissionDenied(denied: Boolean) {
         _setupState.update { it.copy(notificationPermissionDenied = denied) }
+    }
+
+    fun setSharedAudioReadGranted(granted: Boolean) {
+        _setupState.update { it.copy(sharedAudioReadGranted = granted) }
+        refreshRiskReport()
     }
 
     /**
@@ -304,6 +451,7 @@ class MainViewModel(
             sanitizedPlaylistName = cleanPlaylist,
             deduplicateBySha256 = state.deduplicateBySha256,
             sanitizeFilenames = state.sanitizeFilenames,
+            collisionPolicy = state.collisionPolicy,
             chunkSize = state.chunkOption.size
         )
 
@@ -319,12 +467,13 @@ class MainViewModel(
             return
         }
 
-        // Clear selection gently while keeping user's preferred options intact.
+        lastCandidates = emptyList()
         _setupState.update {
             it.copy(
                 selectedUris = emptyList(),
                 sourceLabel = "",
                 detectedTrackCount = 0,
+                riskReport = null,
                 validationMessage = null
             )
         }
@@ -373,6 +522,7 @@ class MainViewModel(
                         storageRepository = container.storageRepository,
                         importController = container.importController,
                         themePreferences = container.themePreferences,
+                        appUpdateChecker = container.appUpdateChecker,
                         processorName = container.audioProcessor.processorName
                     ) as T
                 }

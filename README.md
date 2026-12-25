@@ -51,6 +51,10 @@ A Scoped Storage–compliant Android app built with **Kotlin**, **Jetpack Compos
   - Local atomic JSON manifest stored in app-internal storage (`filesDir/import_manifest.json`) tracking every track's SHA-256 hash, exact MediaStore URI, playlist name, file size, and timestamp.
   - **1-Tap Rollback**: deletes only the exact MediaStore URIs recorded in that batch's manifest without touching unrelated files in `Music/BUSSID/`.
 
+- **Auto-Update Checker (GitHub Releases)**
+  - Checks your configured GitHub repository (`owner/repo`) automatically on launch and compares semantic version tags against the installed version.
+  - Prompts with release notes and opens the verified HTTPS GitHub Release download link in the browser (no `REQUEST_INSTALL_PACKAGES` permission or hidden self-installation).
+
 - **Adaptive UI**
   - Edge-to-edge layout with safe inset handling.
   - Switches automatically between bottom `NavigationBar` (phones) and side `NavigationRail` (tablets/foldables).
@@ -59,10 +63,11 @@ A Scoped Storage–compliant Android app built with **Kotlin**, **Jetpack Compos
 
 ## Permissions
 
-Only the minimum permissions needed for resilient foreground imports are declared in `AndroidManifest.xml`:
+Only the minimum permissions needed are declared in `AndroidManifest.xml`:
 
 | Permission | Purpose |
 | --- | --- |
+| `INTERNET` | Checks your configured GitHub repository's Releases API for newer versions |
 | `FOREGROUND_SERVICE` | Keeps large batch imports running reliably in the background |
 | `FOREGROUND_SERVICE_DATA_SYNC` | Required foreground service type on Android 14+ |
 | `POST_NOTIFICATIONS` | Optional progress/control notification on Android 13+ |

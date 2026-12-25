@@ -10,6 +10,7 @@ import com.example.data.pipeline.AudioProcessor
 import com.example.data.pipeline.PassThroughAudioProcessor
 import com.example.data.preferences.ThemePreferences
 import com.example.data.storage.StorageRepository
+import com.example.data.update.AppUpdateChecker
 import com.example.service.ImportController
 
 /**
@@ -29,6 +30,7 @@ class AppContainer(context: Context) {
 
     val importController: ImportController = ImportController()
     val themePreferences: ThemePreferences = ThemePreferences(context)
+    val appUpdateChecker: AppUpdateChecker = AppUpdateChecker(context)
 }
 
 class BussidImporterApp : Application() {

@@ -38,11 +38,10 @@ import java.io.BufferedInputStream
 import java.util.zip.ZipInputStream
 
 /**
- * Foreground Service executing Scoped Storage bulk audio imports with:
- * - Persistent progress notification (`dataSync` foregroundServiceType for Android 14+)
- * - Notification action buttons: Pause / Resume / Cancel
- * - Graceful behavior if Android 13+ `POST_NOTIFICATIONS` is denied
- * - Chunked checkpoints to the local JSON manifest so partial batches remain rollback-safe
+ * Foreground Service executing BUSSID v4.8 Scoped Storage bulk audio imports with:
+ * - Persistent progress notification (`dataSync` foregroundServiceType)
+ * - Pause / Resume / Cancel controls
+ * - Verified / Converted / Collision-skipped / Unverified counters for the post-import summary
  */
 class BulkImportService : Service() {
 
@@ -85,6 +84,7 @@ class BulkImportService : Service() {
                         ImportJobProgress(
                             batchId = request.batchId,
                             playlistName = request.playlistName,
+                            sanitizedPlaylistName = request.sanitizedPlaylistName,
                             status = ImportJobStatus.SCANNING
                         ),
                         ongoing = true
@@ -100,9 +100,7 @@ class BulkImportService : Service() {
     private fun startForegroundSafe(notification: Notification) {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        } else {
-            0
-        }
+        } else 0
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
     }
 
@@ -116,10 +114,16 @@ class BulkImportService : Service() {
             val startedAt = System.currentTimeMillis()
             val importedRecords = mutableListOf<ImportedTrackRecord>()
             var processed = 0
+            var verifiedCount = 0
+            var convertedCount = 0
             var skipped = 0
+            var collisionSkipped = 0
+            var unverifiedWarnings = 0
             var failed = 0
             var totalBytes = 0L
             var totalCount = 0
+            var firstFailureReason: String? = null
+            var firstUnverifiedReason: String? = null
 
             val effectiveChunkSize = request.chunkSize.coerceAtLeast(1)
 
@@ -132,10 +136,15 @@ class BulkImportService : Service() {
             ): ImportJobProgress = ImportJobProgress(
                 batchId = request.batchId,
                 playlistName = request.playlistName,
+                sanitizedPlaylistName = request.sanitizedPlaylistName,
                 status = status,
                 totalCount = totalCount,
                 processedCount = processed,
+                verifiedCount = verifiedCount,
+                convertedCount = convertedCount,
                 skippedCount = skipped,
+                collisionSkippedCount = collisionSkipped,
+                unverifiedCount = unverifiedWarnings,
                 failedCount = failed,
                 currentTrackName = currentTrack,
                 currentChunk = chunkIdx,
@@ -147,19 +156,49 @@ class BulkImportService : Service() {
 
             suspend fun flushManifestCheckpoint() {
                 if (importedRecords.isEmpty()) return
-                val manifest = ImportBatchManifest(
-                    batchId = request.batchId,
-                    playlistName = request.playlistName,
-                    sanitizedPlaylistName = request.sanitizedPlaylistName,
-                    sourceType = request.sourceType,
-                    sourceLabel = request.sourceDisplayLabel,
-                    timestampMillis = startedAt,
-                    skippedCount = skipped,
-                    failedCount = failed,
-                    totalBytes = totalBytes,
-                    tracks = importedRecords.toList()
+                manifestManager.upsertBatch(
+                    ImportBatchManifest(
+                        batchId = request.batchId,
+                        playlistName = request.playlistName,
+                        sanitizedPlaylistName = request.sanitizedPlaylistName,
+                        sourceType = request.sourceType,
+                        sourceLabel = request.sourceDisplayLabel,
+                        timestampMillis = startedAt,
+                        skippedCount = skipped,
+                        failedCount = failed,
+                        totalBytes = totalBytes,
+                        tracks = importedRecords.toList(),
+                        convertedCount = convertedCount,
+                        unverifiedWarningCount = unverifiedWarnings,
+                        collisionSkippedCount = collisionSkipped
+                    )
                 )
-                manifestManager.upsertBatch(manifest)
+            }
+
+            fun recordOutcome(label: String, outcome: SingleTrackImportOutcome) {
+                when (outcome) {
+                    is SingleTrackImportOutcome.Imported -> {
+                        processed++
+                        if (outcome.record.wasConverted) convertedCount++ else verifiedCount++
+                        totalBytes += outcome.record.sizeBytes
+                        importedRecords.add(outcome.record)
+                    }
+
+                    is SingleTrackImportOutcome.Skipped -> {
+                        skipped++
+                        if (outcome.isCollisionSkip) collisionSkipped++
+                        if (outcome.isUnverifiedWarning) {
+                            unverifiedWarnings++
+                            if (firstUnverifiedReason == null) firstUnverifiedReason = outcome.reason
+                        }
+                    }
+
+                    is SingleTrackImportOutcome.Failed -> {
+                        failed++
+                        if (firstFailureReason == null) firstFailureReason = outcome.reason
+                        Log.w(TAG, "Track failed ($label): ${outcome.reason}")
+                    }
+                }
             }
 
             suspend fun waitIfPaused(trackName: String, chunkIdx: Int, totalChunks: Int) {
@@ -172,15 +211,13 @@ class BulkImportService : Service() {
             }
 
             try {
-                // Step 1: Load existing hashes and existing destination filenames once.
                 val seenHashes = if (request.deduplicateBySha256) {
                     manifestManager.getAllImportedHashes().toMutableSet()
-                } else {
-                    mutableSetOf()
-                }
-                val existingNames = storageRepo.queryExistingPlaylistFileNames(request.sanitizedPlaylistName)
+                } else mutableSetOf()
 
-                // Step 2: Process source according to SAF SourceType.
+                val existingNames = storageRepo.queryExistingPlaylistFileNames(request.sanitizedPlaylistName)
+                val ownedUriByFileName = manifestManager.getOwnedUriIndexForPlaylist(request.sanitizedPlaylistName)
+
                 when (request.sourceType) {
                     SourceType.FOLDER,
                     SourceType.MULTIPLE_FILES -> {
@@ -196,7 +233,7 @@ class BulkImportService : Service() {
                         if (totalCount == 0) {
                             val emptySnap = currentSnapshot(
                                 status = ImportJobStatus.FAILED,
-                                error = "No supported MP3 or M4A audio files found in the selected source."
+                                error = "No supported audio files found (verified: MP3, OGG, WAV, AIF, AIFF)."
                             )
                             controller.updateProgress(emptySnap)
                             postNotification(emptySnap, ongoing = false)
@@ -227,31 +264,17 @@ class BulkImportService : Service() {
                                     sanitizedPlaylist = request.sanitizedPlaylistName,
                                     sanitizeFilenames = request.sanitizeFilenames,
                                     deduplicateBySha256 = request.deduplicateBySha256,
+                                    collisionPolicy = request.collisionPolicy,
                                     seenHashes = seenHashes,
                                     existingNamesLowercase = existingNames,
+                                    ownedUriByFileName = ownedUriByFileName,
                                     index = trackIndex++
                                 )
-
-                                when (outcome) {
-                                    is SingleTrackImportOutcome.Imported -> {
-                                        processed++
-                                        totalBytes += outcome.record.sizeBytes
-                                        importedRecords.add(outcome.record)
-                                    }
-
-                                    is SingleTrackImportOutcome.Skipped -> skipped++
-                                    is SingleTrackImportOutcome.Failed -> {
-                                        failed++
-                                        Log.w(TAG, "Track failed (${descriptor.originalName}): ${outcome.reason}")
-                                    }
-                                }
+                                recordOutcome(descriptor.originalName, outcome)
                             }
 
-                            // Flush JSON manifest checkpoint at the end of each chunk.
                             flushManifestCheckpoint()
-                            if (chunkNumber < totalChunks) {
-                                delay(CHUNK_YIELD_MS)
-                            }
+                            if (chunkNumber < totalChunks) delay(CHUNK_YIELD_MS)
                         }
                     }
 
@@ -259,11 +282,11 @@ class BulkImportService : Service() {
                         val zipUri = request.sourceUris.firstOrNull()?.let(Uri::parse)
                             ?: error("No ZIP archive selected")
 
-                        totalCount = storageRepo.countAudioEntriesInZip(zipUri)
+                        totalCount = storageRepo.scanZipAudioEntries(zipUri).size
                         if (totalCount == 0) {
                             val emptySnap = currentSnapshot(
                                 status = ImportJobStatus.FAILED,
-                                error = "No supported MP3 or M4A audio entries found inside the ZIP pack."
+                                error = "No recognized audio entries found inside the ZIP pack."
                             )
                             controller.updateProgress(emptySnap)
                             postNotification(emptySnap, ongoing = false)
@@ -274,7 +297,7 @@ class BulkImportService : Service() {
                         var processedInZip = 0
 
                         contentResolver.openInputStream(zipUri)?.use { rawStream ->
-                            ZipInputStream(BufferedInputStream(rawStream)).use { zis ->
+                            ZipInputStream(BufferedInputStream(rawStream), Charsets.UTF_8).use { zis ->
                                 while (true) {
                                     if (controller.isCancelRequested()) throw CancellationException("User cancelled")
                                     val entry = zis.nextEntry ?: break
@@ -302,26 +325,15 @@ class BulkImportService : Service() {
                                         sanitizedPlaylist = request.sanitizedPlaylistName,
                                         sanitizeFilenames = request.sanitizeFilenames,
                                         deduplicateBySha256 = request.deduplicateBySha256,
+                                        collisionPolicy = request.collisionPolicy,
                                         seenHashes = seenHashes,
                                         existingNamesLowercase = existingNames,
+                                        ownedUriByFileName = ownedUriByFileName,
                                         index = processedInZip + 1
                                     )
                                     zis.closeEntry()
                                     processedInZip++
-
-                                    when (outcome) {
-                                        is SingleTrackImportOutcome.Imported -> {
-                                            processed++
-                                            totalBytes += outcome.record.sizeBytes
-                                            importedRecords.add(outcome.record)
-                                        }
-
-                                        is SingleTrackImportOutcome.Skipped -> skipped++
-                                        is SingleTrackImportOutcome.Failed -> {
-                                            failed++
-                                            Log.w(TAG, "ZIP entry failed ($entryBase): ${outcome.reason}")
-                                        }
-                                    }
+                                    recordOutcome(entryBase, outcome)
 
                                     if (processedInZip % effectiveChunkSize == 0) {
                                         flushManifestCheckpoint()
@@ -335,17 +347,37 @@ class BulkImportService : Service() {
                     }
                 }
 
-                // Step 3: Final completion snapshot.
                 flushManifestCheckpoint()
+                val finalStatus = if (processed == 0 && failed > 0) {
+                    ImportJobStatus.FAILED
+                } else {
+                    ImportJobStatus.COMPLETED
+                }
+                val summaryMessage = when {
+                    processed == 0 && failed > 0 ->
+                        "No music was added ($failed failed). First error: ${firstFailureReason ?: "Unknown error"}"
+                    processed == 0 && unverifiedWarnings > 0 ->
+                        firstUnverifiedReason ?: "Skipped $unverifiedWarnings unverified file(s) requiring MP3 transcoding."
+                    processed == 0 && collisionSkipped > 0 ->
+                        "Skipped $collisionSkipped file(s) to prevent BUSSID err_file_exists collisions."
+                    processed == 0 && skipped > 0 ->
+                        "All $skipped track(s) skipped due to SHA-256 deduplication."
+                    failed > 0 ->
+                        "$failed track(s) failed. First error: ${firstFailureReason ?: "Unknown error"}"
+                    unverifiedWarnings > 0 ->
+                        "$unverifiedWarnings unverified track(s) skipped (.m4a/.aac/.flac require MP3 44.1 kHz, 128–192 kbps transcoding)."
+                    else -> null
+                }
+                val totalChunks = ((totalCount + effectiveChunkSize - 1) / effectiveChunkSize).coerceAtLeast(1)
                 val finalSnap = currentSnapshot(
-                    status = ImportJobStatus.COMPLETED,
-                    chunkIdx = ((totalCount + effectiveChunkSize - 1) / effectiveChunkSize).coerceAtLeast(1),
-                    totalChunks = ((totalCount + effectiveChunkSize - 1) / effectiveChunkSize).coerceAtLeast(1)
+                    status = finalStatus,
+                    chunkIdx = totalChunks,
+                    totalChunks = totalChunks,
+                    error = summaryMessage
                 )
                 controller.updateProgress(finalSnap)
                 postNotification(finalSnap, ongoing = false)
             } catch (_: CancellationException) {
-                // Persist any tracks imported before cancellation so rollback works on partial batches.
                 flushManifestCheckpoint()
                 val cancelledSnap = currentSnapshot(status = ImportJobStatus.CANCELLED)
                 controller.updateProgress(cancelledSnap)
@@ -393,7 +425,7 @@ class BulkImportService : Service() {
 
         val bodyText = when {
             progress.status == ImportJobStatus.SCANNING -> getString(R.string.import_scanning_source)
-            progress.status == ImportJobStatus.FAILED && !progress.lastError.isNullOrBlank() -> progress.lastError
+            !progress.lastError.isNullOrBlank() && !ongoing -> progress.lastError
             else -> getString(
                 R.string.notif_progress_body,
                 progress.processedCount,
@@ -449,7 +481,6 @@ class BulkImportService : Service() {
 
     private fun postNotification(progress: ImportJobProgress, ongoing: Boolean) {
         try {
-            // Gracefully skip posting if Android 13+ POST_NOTIFICATIONS was denied.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val granted = ContextCompat.checkSelfPermission(
                     this,
@@ -478,15 +509,13 @@ class BulkImportService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:BulkImportWakeLock").apply {
                 setReferenceCounted(false)
-                acquire(30 * 60 * 1000L) // 30-minute safety cap
+                acquire(30 * 60 * 1000L)
             }
         }
     }
 
     private fun releaseWakeLock() {
-        runCatching {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        }
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
     }
 

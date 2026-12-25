@@ -12,6 +12,49 @@ enum class SourceType {
 }
 
 /**
+ * BUSSID v4.8 verified audio format classification.
+ */
+enum class FormatSupportTier {
+    /** Verified in BUSSID 4.8 (.mp3, .ogg, .wav, .aif, .aiff) — eligible for pass-through import. */
+    VERIFIED_BUSSID_48,
+
+    /** Unverified in BUSSID 4.8 (.m4a, .aac, .flac) — requires transcoding to MP3 (44.1 kHz, 128–192 kbps). */
+    UNVERIFIED_REQUIRES_TRANSCODE,
+
+    /** Not an audio format handled by this importer. */
+    UNSUPPORTED
+}
+
+/**
+ * Explicit collision policy preventing BUSSID's `err_file_exists` / duplicate track errors.
+ */
+enum class CollisionPolicy {
+    /** Skip incoming file if a file with the same sanitized name already exists in the playlist. */
+    SKIP,
+
+    /** Append a deterministic numeric suffix (`_2`, `_3`, ...) to keep both files distinct. */
+    RENAME_SUFFIX,
+
+    /** Overwrite only if the existing MediaStore entry is owned by this app's JSON manifest. */
+    OVERWRITE_OWNED
+}
+
+/**
+ * Pre-import collision & format risk summary surfaced before writing to shared storage.
+ */
+data class CollisionRiskReport(
+    val existingPlaylistFiles: Int = 0,
+    val nameCollisionCount: Int = 0,
+    val verifiedCount: Int = 0,
+    val unverifiedCount: Int = 0,
+    val unverifiedExtensions: Set<String> = emptySet(),
+    val scannedSharedStorage: Boolean = false
+) {
+    val hasRisks: Boolean
+        get() = nameCollisionCount > 0 || unverifiedCount > 0
+}
+
+/**
  * Batch chunking cadence for large imports. Smaller chunks yield more frequently
  * and flush intermediate JSON manifest checkpoints more often.
  */
@@ -33,6 +76,7 @@ data class ImportJobRequest(
     val sanitizedPlaylistName: String,
     val deduplicateBySha256: Boolean,
     val sanitizeFilenames: Boolean,
+    val collisionPolicy: CollisionPolicy,
     val chunkSize: Int
 )
 
@@ -60,11 +104,13 @@ data class ImportedTrackRecord(
     val relativePath: String,
     val mimeType: String,
     val sizeBytes: Long,
-    val importedAtMillis: Long
+    val importedAtMillis: Long,
+    val wasConverted: Boolean = false
 )
 
 /**
  * Complete batch record persisted in app-internal storage (`filesDir/import_manifest.json`).
+ * New optional fields carry defaults so older manifests deserialize cleanly.
  */
 @JsonClass(generateAdapter = true)
 data class ImportBatchManifest(
@@ -77,7 +123,10 @@ data class ImportBatchManifest(
     val skippedCount: Int,
     val failedCount: Int,
     val totalBytes: Long,
-    val tracks: List<ImportedTrackRecord>
+    val tracks: List<ImportedTrackRecord>,
+    val convertedCount: Int = 0,
+    val unverifiedWarningCount: Int = 0,
+    val collisionSkippedCount: Int = 0
 )
 
 /**
@@ -85,7 +134,7 @@ data class ImportBatchManifest(
  */
 @JsonClass(generateAdapter = true)
 data class ManifestStoreDocument(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val batches: List<ImportBatchManifest> = emptyList()
 )
 
@@ -108,10 +157,15 @@ enum class ImportJobStatus {
 data class ImportJobProgress(
     val batchId: String = "",
     val playlistName: String = "",
+    val sanitizedPlaylistName: String = "",
     val status: ImportJobStatus = ImportJobStatus.IDLE,
     val totalCount: Int = 0,
     val processedCount: Int = 0,
+    val verifiedCount: Int = 0,
+    val convertedCount: Int = 0,
     val skippedCount: Int = 0,
+    val collisionSkippedCount: Int = 0,
+    val unverifiedCount: Int = 0,
     val failedCount: Int = 0,
     val currentTrackName: String = "",
     val currentChunk: Int = 0,
@@ -134,6 +188,13 @@ data class ImportJobProgress(
         get() = status == ImportJobStatus.SCANNING ||
             status == ImportJobStatus.RUNNING ||
             status == ImportJobStatus.PAUSED
+
+    val targetFolderPath: String
+        get() = if (sanitizedPlaylistName.isNotBlank()) {
+            "Music/BUSSID/$sanitizedPlaylistName/"
+        } else {
+            "Music/BUSSID/"
+        }
 }
 
 /**

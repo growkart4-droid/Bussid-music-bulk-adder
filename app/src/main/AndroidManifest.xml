@@ -2,10 +2,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-        Scoped Storage compliant: NO MANAGE_EXTERNAL_STORAGE, NO WRITE_EXTERNAL_STORAGE,
-        and NO broad READ_MEDIA_* permissions. Reads use SAF (Storage Access Framework)
-        and writes create app-owned entries inside Music/BUSSID/<PlaylistName>/ via MediaStore.
+        Scoped Storage compliant: NO MANAGE_EXTERNAL_STORAGE, NO WRITE_EXTERNAL_STORAGE.
+        Reads use SAF; writes create app-owned entries strictly inside Music/BUSSID/<PlaylistName>/
+        via MediaStore (never BUSSID/Musics/, tracks.txt, playlists.txt, ingame_playlist.m3u, or stream.txt).
+        Optional READ_MEDIA_AUDIO / READ_EXTERNAL_STORAGE (<=32) is used solely to pre-scan
+        shared Music/BUSSID/ for BUSSID err_file_exists collisions.
     -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

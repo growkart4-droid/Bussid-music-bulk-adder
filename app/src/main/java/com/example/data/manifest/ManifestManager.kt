@@ -69,6 +69,50 @@ class ManifestManager(
     }
 
     /**
+     * Maps lowercase relative paths (`music/bussid/<playlist>/<file>`) to app-owned MediaStore URIs.
+     * Used strictly by `CollisionPolicy.OVERWRITE_OWNED` so we never touch files owned by other apps.
+     */
+    suspend fun getOwnedUriIndexForPlaylist(sanitizedPlaylist: String): MutableMap<String, String> {
+        ensureLoaded()
+        val prefix = "music/bussid/${sanitizedPlaylist.lowercase()}/"
+        val map = mutableMapOf<String, String>()
+        for (batch in _batches.value) {
+            for (track in batch.tracks) {
+                val relLower = track.relativePath.lowercase()
+                if (relLower.startsWith(prefix)) {
+                    map[track.storedFileName.lowercase()] = track.destinationUri
+                }
+            }
+        }
+        return map
+    }
+
+    /**
+     * Removes a replaced track URI from existing batch manifests after a successful owned overwrite.
+     */
+    suspend fun removeTrackByUri(destinationUri: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val updated = _batches.value.mapNotNull { batch ->
+                val remaining = batch.tracks.filterNot { it.destinationUri == destinationUri }
+                if (remaining.size == batch.tracks.size) {
+                    batch
+                } else if (remaining.isEmpty()) {
+                    null
+                } else {
+                    batch.copy(
+                        tracks = remaining,
+                        totalBytes = remaining.sumOf { it.sizeBytes }
+                    )
+                }
+            }
+            if (updated != _batches.value) {
+                writeDocumentLocked(ManifestStoreDocument(batches = updated))
+                _batches.value = updated
+            }
+        }
+    }
+
+    /**
      * Returns distinct playlist names already used so the Import Setup screen can offer quick reuse.
      */
     fun getExistingPlaylistNames(): List<String> {

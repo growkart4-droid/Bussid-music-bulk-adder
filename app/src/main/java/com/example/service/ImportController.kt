@@ -34,6 +34,7 @@ class ImportController {
         _progress.value = ImportJobProgress(
             batchId = request.batchId,
             playlistName = request.playlistName,
+            sanitizedPlaylistName = request.sanitizedPlaylistName,
             status = ImportJobStatus.SCANNING,
             startedAtMillis = System.currentTimeMillis()
         )

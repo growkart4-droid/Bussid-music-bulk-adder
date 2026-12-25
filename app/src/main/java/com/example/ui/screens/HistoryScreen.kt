@@ -1,18 +1,27 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,33 +30,42 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestoreFromTrash
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,10 +75,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,12 +89,18 @@ import com.example.R
 import com.example.data.model.ImportBatchManifest
 import com.example.data.model.ImportJobProgress
 import com.example.data.model.ImportJobStatus
+import com.example.ui.components.AnimatedProgressRing
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatBytes
 import com.example.ui.components.formatTimestamp
 import com.example.ui.components.sourceTypeIcon
 import com.example.ui.components.sourceTypeLabel
+import com.example.ui.theme.BussidThemeTokens
+import com.example.ui.theme.PillShape
+import com.example.ui.theme.tabular
+import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     progress: ImportJobProgress,
@@ -87,6 +113,7 @@ fun HistoryScreen(
     onConfirmRollback: (ImportBatchManifest) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val status = BussidThemeTokens.status
     var pendingRollbackBatch by remember { mutableStateOf<ImportBatchManifest?>(null) }
     val previewEmpty = if (LocalInspectionMode.current) {
         painterResource(R.drawable.img_empty_library)
@@ -97,7 +124,7 @@ fun HistoryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
@@ -108,27 +135,35 @@ fun HistoryScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Live foreground import monitor & exact-URI JSON manifest rollback",
+                        text = "Live foreground import deck & manifest-tracked URI rollback",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // Live / Most-Recent Import Progress Control Deck
+            // Live Import Progress Deck + Post-Import "Ready for BUSSID Picker" Card
             item {
                 AnimatedVisibility(
                     visible = progress.status != ImportJobStatus.IDLE,
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically()
                 ) {
-                    LiveProgressCard(
-                        progress = progress,
-                        onPause = onPause,
-                        onResume = onResume,
-                        onCancel = onCancel,
-                        onDismiss = onDismissProgress
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        LiveProgressCard(
+                            progress = progress,
+                            onPause = onPause,
+                            onResume = onResume,
+                            onCancel = onCancel,
+                            onDismiss = onDismissProgress
+                        )
+                        val showPickerSummary = progress.status == ImportJobStatus.COMPLETED ||
+                            ((progress.status == ImportJobStatus.CANCELLED || progress.status == ImportJobStatus.FAILED) &&
+                                progress.processedCount > 0)
+                        if (showPickerSummary) {
+                            ReadyForBussidPickerCard(progress = progress)
+                        }
+                    }
                 }
             }
 
@@ -147,7 +182,8 @@ fun HistoryScreen(
                         StatusPill(
                             text = "${batches.size} saved",
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            borderColor = status.border
                         )
                     }
                 }
@@ -158,6 +194,7 @@ fun HistoryScreen(
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, status.border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -190,9 +227,11 @@ fun HistoryScreen(
                     }
                 }
             } else {
-                items(batches, key = { it.batchId }) { batch ->
-                    BatchManifestCard(
+                itemsIndexed(batches, key = { _, b -> b.batchId }) { index, batch ->
+                    TimelineBatchItem(
                         batch = batch,
+                        isFirst = index == 0,
+                        isLast = index == batches.lastIndex,
                         isRollingBack = rollingBackBatchId == batch.batchId,
                         rollbackDisabled = rollingBackBatchId != null || progress.isActive,
                         onRollbackClick = { pendingRollbackBatch = batch }
@@ -200,54 +239,117 @@ fun HistoryScreen(
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(12.dp)) }
+            item { Spacer(modifier = Modifier.height(14.dp)) }
         }
     }
 
+    // Sleek Confirmation ModalBottomSheet for Manifest Rollback
     pendingRollbackBatch?.let { batch ->
-        AlertDialog(
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { pendingRollbackBatch = null },
-            icon = {
-                Icon(
-                    imageVector = Icons.Rounded.RestoreFromTrash,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error
-                )
-            },
-            title = { Text(stringResource(R.string.rollback_dialog_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        R.string.rollback_dialog_body,
-                        batch.tracks.size,
-                        batch.playlistName
-                    )
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingRollbackBatch = null
-                        onConfirmRollback(batch)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("confirm_rollback_button")
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(stringResource(R.string.rollback_confirm, batch.tracks.size))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = status.dangerContainer,
+                        border = BorderStroke(1.dp, status.danger.copy(alpha = 0.4f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RestoreFromTrash,
+                            contentDescription = null,
+                            tint = status.danger,
+                            modifier = Modifier
+                                .padding(12.dp)
+                                .size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.rollback_dialog_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Music/BUSSID/${batch.sanitizedPlaylistName}/",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = status.danger,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { pendingRollbackBatch = null },
-                    modifier = Modifier.testTag("cancel_rollback_button")
+
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, status.border),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(stringResource(R.string.rollback_cancel))
+                    Text(
+                        text = stringResource(
+                            R.string.rollback_dialog_body,
+                            batch.tracks.size,
+                            batch.playlistName
+                        ),
+                        style = MaterialTheme.typography.bodyMedium.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { pendingRollbackBatch = null },
+                        shape = PillShape,
+                        border = BorderStroke(1.dp, status.border),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("cancel_rollback_button")
+                    ) {
+                        Text(stringResource(R.string.rollback_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            pendingRollbackBatch = null
+                            onConfirmRollback(batch)
+                        },
+                        shape = PillShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = status.danger,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("confirm_rollback_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.rollback_confirm, batch.tracks.size),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
-        )
+        }
     }
 }
 
@@ -259,6 +361,13 @@ private fun LiveProgressCard(
     onCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val statusColors = BussidThemeTokens.status
+    val animatedFraction by animateFloatAsState(
+        targetValue = progress.fraction,
+        animationSpec = spring(stiffness = 240f),
+        label = "liveLinearFraction"
+    )
+
     val (statusText, statusColor, statusContainer, statusIcon) = when (progress.status) {
         ImportJobStatus.SCANNING -> Quad(
             stringResource(R.string.history_status_scanning),
@@ -274,14 +383,14 @@ private fun LiveProgressCard(
         )
         ImportJobStatus.PAUSED -> Quad(
             stringResource(R.string.history_status_paused),
-            MaterialTheme.colorScheme.onSurface,
+            statusColors.unverified,
             MaterialTheme.colorScheme.surfaceContainerHighest,
             Icons.Rounded.Pause
         )
         ImportJobStatus.COMPLETED -> Quad(
             stringResource(R.string.history_status_completed),
-            MaterialTheme.colorScheme.secondary,
-            MaterialTheme.colorScheme.secondaryContainer,
+            statusColors.verified,
+            statusColors.verifiedContainer,
             Icons.Rounded.CheckCircle
         )
         ImportJobStatus.CANCELLED -> Quad(
@@ -292,8 +401,8 @@ private fun LiveProgressCard(
         )
         ImportJobStatus.FAILED -> Quad(
             stringResource(R.string.history_status_failed),
-            MaterialTheme.colorScheme.error,
-            MaterialTheme.colorScheme.errorContainer,
+            statusColors.danger,
+            statusColors.dangerContainer,
             Icons.Rounded.ErrorOutline
         )
         ImportJobStatus.IDLE -> Quad("", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer, Icons.Rounded.Folder)
@@ -305,7 +414,7 @@ private fun LiveProgressCard(
         border = BorderStroke(
             width = 1.dp,
             color = if (progress.isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-            else MaterialTheme.colorScheme.outlineVariant
+            else statusColors.border
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -313,14 +422,48 @@ private fun LiveProgressCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Top Row: Animated Circular Progress Ring + Playlist Title & Status Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                AnimatedProgressRing(
+                    progress = if (progress.totalCount > 0) progress.fraction else 0f,
+                    color = statusColor,
+                    ringSize = 72.dp,
+                    strokeWidth = 6.5.dp
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatusPill(
+                            text = statusText,
+                            containerColor = statusContainer,
+                            contentColor = statusColor,
+                            borderColor = statusColor.copy(alpha = 0.35f),
+                            leadingIcon = statusIcon
+                        )
+                        if (progress.totalChunks > 0 && progress.isActive) {
+                            Text(
+                                text = stringResource(
+                                    R.string.history_chunk_label,
+                                    progress.currentChunk.coerceAtLeast(1),
+                                    progress.totalChunks
+                                ),
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     Text(
                         text = progress.playlistName.ifBlank { stringResource(R.string.history_active_title) },
                         style = MaterialTheme.typography.titleMedium,
@@ -328,65 +471,96 @@ private fun LiveProgressCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (progress.totalChunks > 0 && progress.isActive) {
+                    // Smooth animated track name ticker
+                    if (progress.isActive && progress.currentTrackName.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            AnimatedContent(
+                                targetState = progress.currentTrackName,
+                                transitionSpec = {
+                                    (fadeIn() + slideInVertically { it / 2 }) togetherWith
+                                        (fadeOut() + slideOutVertically { -it / 2 })
+                                },
+                                label = "currentTrackTicker"
+                            ) { trackName ->
+                                Text(
+                                    text = trackName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else if (progress.bytesWritten > 0L) {
                         Text(
-                            text = stringResource(
-                                R.string.history_chunk_label,
-                                progress.currentChunk.coerceAtLeast(1),
-                                progress.totalChunks
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "${formatBytes(progress.bytesWritten)} written",
+                            style = MaterialTheme.typography.labelSmall.tabular(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                StatusPill(
-                    text = statusText,
-                    containerColor = statusContainer,
-                    contentColor = statusColor,
-                    leadingIcon = statusIcon
-                )
             }
 
+            // Linear progress rail
             if (progress.status == ImportJobStatus.SCANNING || (progress.isActive && progress.totalCount == 0)) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(999.dp)),
-                    color = statusColor
+                        .height(7.dp)
+                        .clip(PillShape),
+                    color = statusColor,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 )
             } else {
                 LinearProgressIndicator(
-                    progress = { progress.fraction },
+                    progress = { animatedFraction },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(999.dp)),
+                        .height(7.dp)
+                        .clip(PillShape),
                     color = statusColor,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 )
             }
 
-            if (progress.currentTrackName.isNotBlank() && progress.isActive) {
-                Text(
-                    text = progress.currentTrackName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (!progress.lastError.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = if (progress.status == ImportJobStatus.FAILED) {
+                        statusColors.dangerContainer
+                    } else {
+                        statusColors.unverifiedContainer
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (progress.status == ImportJobStatus.FAILED) statusColors.danger.copy(alpha = 0.35f)
+                        else statusColors.unverified.copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = progress.lastError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (progress.status == ImportJobStatus.FAILED) {
+                            statusColors.onDangerContainer
+                        } else {
+                            statusColors.onUnverifiedContainer
+                        },
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
             }
 
-            if (!progress.lastError.isNullOrBlank() && progress.status == ImportJobStatus.FAILED) {
-                Text(
-                    text = progress.lastError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            // Live Counts Row
+            // Live Tabular Counter Tiles
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -394,19 +568,19 @@ private fun LiveProgressCard(
                 CountChip(
                     label = stringResource(R.string.history_stat_processed),
                     value = progress.processedCount,
-                    color = MaterialTheme.colorScheme.secondary,
+                    color = statusColors.verified,
                     modifier = Modifier.weight(1f)
                 )
                 CountChip(
                     label = stringResource(R.string.history_stat_skipped),
                     value = progress.skippedCount,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = statusColors.unverified,
                     modifier = Modifier.weight(1f)
                 )
                 CountChip(
                     label = stringResource(R.string.history_stat_failed),
                     value = progress.failedCount,
-                    color = MaterialTheme.colorScheme.error,
+                    color = statusColors.danger,
                     modifier = Modifier.weight(1f)
                 )
                 CountChip(
@@ -426,6 +600,7 @@ private fun LiveProgressCard(
                     if (progress.status == ImportJobStatus.PAUSED) {
                         Button(
                             onClick = onResume,
+                            shape = PillShape,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -438,6 +613,8 @@ private fun LiveProgressCard(
                     } else {
                         OutlinedButton(
                             onClick = onPause,
+                            shape = PillShape,
+                            border = BorderStroke(1.dp, statusColors.border),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -450,12 +627,14 @@ private fun LiveProgressCard(
                     }
                     OutlinedButton(
                         onClick = onCancel,
+                        shape = PillShape,
+                        border = BorderStroke(1.dp, statusColors.danger.copy(alpha = 0.5f)),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                             .testTag("cancel_import_button"),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error
+                            contentColor = statusColors.danger
                         )
                     ) {
                         Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -484,20 +663,23 @@ private fun CountChip(
     color: Color,
     modifier: Modifier = Modifier
 ) {
+    val status = BussidThemeTokens.status
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, status.borderSubtle)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = value.toString(),
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.tabular(),
                 fontWeight = FontWeight.Bold,
-                color = color
+                color = color,
+                maxLines = 1
             )
             Text(
                 text = label,
@@ -511,42 +693,104 @@ private fun CountChip(
 }
 
 @Composable
-private fun BatchManifestCard(
+private fun TimelineBatchItem(
     batch: ImportBatchManifest,
+    isFirst: Boolean,
+    isLast: Boolean,
     isRollingBack: Boolean,
     rollbackDisabled: Boolean,
     onRollbackClick: () -> Unit
 ) {
+    val status = BussidThemeTokens.status
+    val nodeColor = when {
+        batch.failedCount > 0 -> status.danger
+        batch.unverifiedWarningCount > 0 -> status.unverified
+        else -> status.verified
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Vertical timeline rail with status dot
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .width(16.dp)
+                .fillMaxHeight()
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .height(22.dp)
+                    .background(if (isFirst) Color.Transparent else status.border)
+            )
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(nodeColor)
+            )
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .weight(1f)
+                    .background(if (isLast) Color.Transparent else status.border)
+            )
+        }
+
+        BatchManifestCard(
+            batch = batch,
+            isRollingBack = isRollingBack,
+            rollbackDisabled = rollbackDisabled,
+            onRollbackClick = onRollbackClick,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun BatchManifestCard(
+    batch: ImportBatchManifest,
+    isRollingBack: Boolean,
+    rollbackDisabled: Boolean,
+    onRollbackClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val status = BussidThemeTokens.status
     var expanded by remember(batch.batchId) { mutableStateOf(false) }
 
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        tonalElevation = 2.dp,
-        modifier = Modifier
+        border = BorderStroke(1.dp, status.border),
+        modifier = modifier
             .fillMaxWidth()
             .testTag("manifest_batch_card_${batch.batchId}")
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
                 ) {
                     Icon(
                         imageVector = sourceTypeIcon(batch.sourceType),
                         contentDescription = sourceTypeLabel(batch.sourceType),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
-                            .padding(10.dp)
-                            .size(22.dp)
+                            .padding(9.dp)
+                            .size(20.dp)
                     )
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -558,23 +802,26 @@ private fun BatchManifestCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = stringResource(R.string.history_manifest_path, batch.sanitizedPlaylistName),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = formatTimestamp(batch.timestampMillis),
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Text(
-                    text = formatTimestamp(batch.timestampMillis),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
 
+            // Playlist folder pill
+            StatusPill(
+                text = stringResource(R.string.history_manifest_path, batch.sanitizedPlaylistName),
+                containerColor = status.verifiedContainer.copy(alpha = 0.55f),
+                contentColor = status.onVerifiedContainer,
+                borderColor = status.verified.copy(alpha = 0.3f),
+                leadingIcon = Icons.Rounded.FolderOpen
+            )
+
+            // Stats pills
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 StatusPill(
@@ -584,20 +831,28 @@ private fun BatchManifestCard(
                         formatBytes(batch.totalBytes)
                     ),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurface
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    borderColor = status.border
                 )
+                if (batch.convertedCount > 0) {
+                    StatusPill(
+                        text = "${batch.convertedCount} conv",
+                        containerColor = status.convertedContainer,
+                        contentColor = status.onConvertedContainer
+                    )
+                }
                 if (batch.skippedCount > 0) {
                     StatusPill(
-                        text = "${batch.skippedCount} dup",
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        text = "${batch.skippedCount} skip",
+                        containerColor = status.unverifiedContainer,
+                        contentColor = status.onUnverifiedContainer
                     )
                 }
                 if (batch.failedCount > 0) {
                     StatusPill(
                         text = "${batch.failedCount} fail",
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                        containerColor = status.dangerContainer,
+                        contentColor = status.onDangerContainer
                     )
                 }
             }
@@ -626,16 +881,18 @@ private fun BatchManifestCard(
                     )
                 }
 
+                // Subtle outlined Coral Rollback button
                 OutlinedButton(
                     onClick = onRollbackClick,
                     enabled = !rollbackDisabled,
+                    shape = PillShape,
                     colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
+                        contentColor = status.danger
                     ),
                     border = BorderStroke(
                         1.dp,
-                        if (rollbackDisabled) MaterialTheme.colorScheme.outlineVariant
-                        else MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                        if (rollbackDisabled) status.border
+                        else status.danger.copy(alpha = 0.55f)
                     ),
                     modifier = Modifier
                         .height(48.dp)
@@ -645,7 +902,7 @@ private fun BatchManifestCard(
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.error
+                            color = status.danger
                         )
                     } else {
                         Icon(
@@ -666,11 +923,16 @@ private fun BatchManifestCard(
                         .padding(top = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    HorizontalDivider(color = status.borderSubtle)
                     batch.tracks.take(25).forEach { track ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val displayName = if (track.wasConverted) {
+                                "${track.storedFileName} (converted)"
+                            } else {
+                                track.storedFileName
+                            }
                             Text(
-                                text = track.storedFileName,
+                                text = displayName,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -679,7 +941,7 @@ private fun BatchManifestCard(
                             )
                             Text(
                                 text = "${track.sourceHashSha256.take(12)}… • ${formatBytes(track.sizeBytes)} • ${track.destinationUri}",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.tabular(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -695,6 +957,182 @@ private fun BatchManifestCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ReadyForBussidPickerCard(progress: ImportJobProgress) {
+    val status = BussidThemeTokens.status
+    val clipboard = LocalClipboardManager.current
+    var pathCopied by remember(progress.targetFolderPath) { mutableStateOf(false) }
+
+    LaunchedEffect(pathCopied) {
+        if (pathCopied) {
+            delay(2000)
+            pathCopied = false
+        }
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = status.verifiedContainer.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, status.verified.copy(alpha = 0.5f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ready_for_bussid_picker_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = status.verified.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, status.verified.copy(alpha = 0.35f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = status.verified,
+                        modifier = Modifier
+                            .padding(9.dp)
+                            .size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.history_picker_ready_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = progress.targetFolderPath,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = status.verified,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(progress.targetFolderPath))
+                        pathCopied = true
+                    },
+                    shape = PillShape,
+                    border = BorderStroke(1.dp, status.verified.copy(alpha = 0.5f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("copy_path_button")
+                ) {
+                    AnimatedContent(
+                        targetState = pathCopied,
+                        label = "copyPathState"
+                    ) { copied ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = if (copied) "Path copied" else "Copy folder path",
+                                tint = status.verified,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (copied) "Copied" else "Copy",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = status.verified
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CountChip(
+                    label = stringResource(R.string.history_picker_verified),
+                    value = progress.verifiedCount,
+                    color = status.verified,
+                    modifier = Modifier.weight(1f)
+                )
+                CountChip(
+                    label = stringResource(R.string.history_picker_converted),
+                    value = progress.convertedCount,
+                    color = status.converted,
+                    modifier = Modifier.weight(1f)
+                )
+                CountChip(
+                    label = stringResource(R.string.history_picker_skipped),
+                    value = progress.skippedCount,
+                    color = status.unverified,
+                    modifier = Modifier.weight(1f)
+                )
+                CountChip(
+                    label = stringResource(R.string.history_picker_unverified),
+                    value = progress.unverifiedCount,
+                    color = if (progress.unverifiedCount > 0) status.danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (progress.collisionSkippedCount > 0) {
+                Text(
+                    text = stringResource(
+                        R.string.history_picker_collision_note,
+                        progress.collisionSkippedCount
+                    ),
+                    style = MaterialTheme.typography.bodySmall.tabular(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (progress.unverifiedCount > 0) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = status.unverifiedContainer,
+                    border = BorderStroke(1.dp, status.unverified.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = status.unverified,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.history_picker_unverified_note,
+                                progress.unverifiedCount
+                            ),
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = status.onUnverifiedContainer
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.history_picker_ownership_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

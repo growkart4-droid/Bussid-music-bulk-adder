@@ -1,6 +1,7 @@
 package com.example.ui.navigation
 
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,20 +16,26 @@ import androidx.compose.material.icons.rounded.DriveFolderUpload
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -43,6 +50,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
+import com.example.ui.components.UpdateAvailableDialog
+import com.example.ui.components.UpdateSettingsDialog
+import com.example.ui.components.openTrustedUpdateUrl
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.ImportSetupScreen
@@ -100,6 +110,10 @@ fun BussidAppShell(
     val activeProgress by viewModel.activeProgress.collectAsStateWithLifecycle()
     val rollingBackBatchId by viewModel.rollingBackBatchId.collectAsStateWithLifecycle()
     val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
+    val updateSettings by viewModel.updateSettings.collectAsStateWithLifecycle()
+    val updateResult by viewModel.updateResult.collectAsStateWithLifecycle()
+    val activeUpdateDialog by viewModel.activeUpdateDialog.collectAsStateWithLifecycle()
+    var showUpdateSettingsDialog by remember { mutableStateOf(false) }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_DASHBOARD
@@ -147,33 +161,46 @@ fun BussidAppShell(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
                 if (!useNavigationRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 3.dp
-                    ) {
-                        TopLevelDestinations.forEach { dest ->
-                            val selected = currentRoute == dest.route
-                            val showActiveDot = dest.route == ROUTE_HISTORY && activeProgress.isActive
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTo(dest.route) },
-                                icon = {
-                                    BadgedBox(
-                                        badge = {
-                                            if (showActiveDot) {
-                                                Badge(containerColor = MaterialTheme.colorScheme.primary)
+                    Column {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = com.example.ui.theme.BussidThemeTokens.status.border
+                        )
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            tonalElevation = 0.dp
+                        ) {
+                            TopLevelDestinations.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                val showActiveDot = dest.route == ROUTE_HISTORY && activeProgress.isActive
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTo(dest.route) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    icon = {
+                                        BadgedBox(
+                                            badge = {
+                                                if (showActiveDot) {
+                                                    Badge(containerColor = MaterialTheme.colorScheme.primary)
+                                                }
                                             }
+                                        ) {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = stringResource(dest.labelRes)
+                                            )
                                         }
-                                    ) {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = stringResource(dest.labelRes)
-                                        )
-                                    }
-                                },
-                                label = { Text(stringResource(dest.labelRes)) },
-                                modifier = Modifier.testTag(dest.testTag)
-                            )
+                                    },
+                                    label = { Text(stringResource(dest.labelRes)) },
+                                    modifier = Modifier.testTag(dest.testTag)
+                                )
+                            }
                         }
                     }
                 }
@@ -186,7 +213,7 @@ fun BussidAppShell(
             ) {
                 if (useNavigationRail) {
                     NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
                         TopLevelDestinations.forEach { dest ->
                             val selected = currentRoute == dest.route
@@ -194,6 +221,13 @@ fun BussidAppShell(
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { navigateTo(dest.route) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
                                 icon = {
                                     BadgedBox(
                                         badge = {
@@ -213,6 +247,10 @@ fun BussidAppShell(
                             )
                         }
                     }
+                    VerticalDivider(
+                        thickness = 1.dp,
+                        color = com.example.ui.theme.BussidThemeTokens.status.border
+                    )
                 }
 
                 NavHost(
@@ -224,9 +262,15 @@ fun BussidAppShell(
                         DashboardScreen(
                             state = dashboardState,
                             isDarkTheme = isDarkTheme,
+                            currentVersion = viewModel.currentVersionName,
+                            updateSettings = updateSettings,
+                            updateCheckResult = updateResult,
                             onToggleTheme = viewModel::toggleTheme,
                             onNewImportClick = { navigateTo(ROUTE_IMPORT_SETUP) },
-                            onOpenHistoryClick = { navigateTo(ROUTE_HISTORY) }
+                            onOpenHistoryClick = { navigateTo(ROUTE_HISTORY) },
+                            onCheckUpdatesClick = { viewModel.checkForUpdates(autoPrompt = false) },
+                            onConfigureUpdatesClick = { showUpdateSettingsDialog = true },
+                            onViewUpdateClick = { update -> viewModel.openUpdateDialog(update) }
                         )
                     }
 
@@ -242,8 +286,10 @@ fun BussidAppShell(
                             onPlaylistNameChange = viewModel::updatePlaylistName,
                             onDedupeToggle = viewModel::setDeduplicateBySha256,
                             onSanitizeToggle = viewModel::setSanitizeFilenames,
+                            onCollisionPolicyChange = viewModel::setCollisionPolicy,
                             onChunkOptionChange = viewModel::setChunkOption,
                             onNotificationDeniedChange = viewModel::setNotificationPermissionDenied,
+                            onSharedAudioPermissionChanged = viewModel::setSharedAudioReadGranted,
                             onStartImport = { viewModel.startBulkImport(context) }
                         )
                     }
@@ -263,5 +309,27 @@ fun BussidAppShell(
                 }
             }
         }
+    }
+
+    if (showUpdateSettingsDialog) {
+        UpdateSettingsDialog(
+            settings = updateSettings,
+            onDismiss = { showUpdateSettingsDialog = false },
+            onSave = { repo, autoCheck ->
+                showUpdateSettingsDialog = false
+                viewModel.saveUpdateSettings(repo, autoCheck)
+            }
+        )
+    }
+
+    activeUpdateDialog?.let { update ->
+        UpdateAvailableDialog(
+            update = update,
+            onDismiss = viewModel::dismissUpdateDialog,
+            onOpenDownload = { url ->
+                viewModel.dismissUpdateDialog()
+                openTrustedUpdateUrl(context, url)
+            }
+        )
     }
 }

@@ -1,11 +1,14 @@
 package com.example.data.storage
 
+import com.example.data.model.FormatSupportTier
 import java.text.Normalizer
 import java.util.Locale
 
 /**
- * Sanitizes playlist folder names and audio filenames for safe Scoped Storage / FAT32 / BUSSID
- * compatibility. Removes emojis, diacritics, path traversal tokens, and invalid characters.
+ * Deterministic sanitizer & BUSSID v4.8 format classifier.
+ *
+ * Verified in BUSSID 4.8: `.mp3`, `.ogg`, `.wav`, `.aif`, `.aiff`
+ * Unverified in BUSSID 4.8 (transcode to `.mp3` 44.1 kHz, 128–192 kbps recommended/required): `.m4a`, `.aac`, `.flac`
  */
 object FilenameSanitizer {
 
@@ -14,7 +17,18 @@ object FilenameSanitizer {
     private const val DEFAULT_PLAYLIST = "BUSSID_Playlist"
     private const val DEFAULT_TRACK_BASE = "track"
 
-    val SUPPORTED_EXTENSIONS = setOf("mp3", "m4a")
+    val VERIFIED_EXTENSIONS = setOf("mp3", "ogg", "wav", "aif", "aiff")
+    val UNVERIFIED_EXTENSIONS = setOf("m4a", "aac", "flac")
+    val ALL_RECOGNIZED_AUDIO_EXTENSIONS = VERIFIED_EXTENSIONS + UNVERIFIED_EXTENSIONS
+
+    /** Forbidden private BUSSID paths that must never be written to by this app. */
+    val FORBIDDEN_BUSSID_TARGETS = setOf(
+        "BUSSID/Musics",
+        "tracks.txt",
+        "playlists.txt",
+        "ingame_playlist.m3u",
+        "stream.txt"
+    )
 
     private val WINDOWS_RESERVED = setOf(
         "CON", "PRN", "AUX", "NUL",
@@ -29,29 +43,33 @@ object FilenameSanitizer {
     fun sanitizePlaylistName(raw: String): String {
         val normalized = stripDiacriticsAndNonAscii(raw)
         val cleaned = normalized
-            .replace(Regex("""[\\/:*?"<>|]+"""), " ")
+            .replace(Regex("""[\\/:*?"<>|\u0000-\u001F\u007F]+"""), " ")
             .replace(Regex("""[^A-Za-z0-9 _-]+"""), "")
             .replace(Regex("""\s+"""), " ")
             .trim(' ', '.', '_', '-')
             .take(MAX_PLAYLIST_LENGTH)
             .trim(' ', '.', '_', '-')
 
-        if (cleaned.isBlank() || cleaned.uppercase(Locale.US) in WINDOWS_RESERVED) {
+        if (cleaned.isBlank() ||
+            cleaned.uppercase(Locale.US) in WINDOWS_RESERVED ||
+            cleaned.equals("Musics", ignoreCase = true)
+        ) {
             return DEFAULT_PLAYLIST
         }
         return cleaned
     }
 
     /**
-     * Produces a safe filename while preserving the `.mp3` or `.m4a` extension.
-     * When [asciiFriendly] is true, strips emojis, accents, and special punctuation.
-     * Always strips directory segments to prevent Zip-Slip / path traversal.
+     * Deterministically sanitizes an audio filename while preserving its extension.
+     * Always removes control chars, emojis (when ASCII mode on), traversal tokens, and invalid
+     * path symbols, and keeps the basename length safe.
      */
     fun sanitizeAudioFileName(
         rawName: String,
         asciiFriendly: Boolean,
         fallbackIndex: Int = 1,
-        defaultExtension: String = "mp3"
+        defaultExtension: String = "mp3",
+        overrideExtension: String? = null
     ): String {
         val baseOnly = rawName
             .substringAfterLast('/')
@@ -61,11 +79,12 @@ object FilenameSanitizer {
         val lastDot = baseOnly.lastIndexOf('.')
         val rawBase = if (lastDot > 0) baseOnly.substring(0, lastDot) else baseOnly
         val rawExt = if (lastDot > 0) baseOnly.substring(lastDot + 1).lowercase(Locale.US) else defaultExtension
-        val ext = if (rawExt in SUPPORTED_EXTENSIONS) rawExt else defaultExtension
+        val ext = overrideExtension?.lowercase(Locale.US)?.takeIf { it in ALL_RECOGNIZED_AUDIO_EXTENSIONS }
+            ?: if (rawExt in ALL_RECOGNIZED_AUDIO_EXTENSIONS) rawExt else defaultExtension
 
         val sanitizedBase = if (asciiFriendly) {
             stripDiacriticsAndNonAscii(rawBase)
-                .replace(Regex("""[\\/:*?"<>|]+"""), " ")
+                .replace(Regex("""[\\/:*?"<>|\u0000-\u001F\u007F]+"""), " ")
                 .replace(Regex("""[^A-Za-z0-9 _().,-]+"""), "")
                 .replace(Regex("""\s+"""), "_")
                 .replace(Regex("""_+"""), "_")
@@ -89,7 +108,7 @@ object FilenameSanitizer {
 
     /**
      * Appends a numeric suffix (`_2`, `_3`, ...) if [candidate] already exists inside
-     * [existingNamesLowercase], ensuring unique display names per playlist.
+     * [existingNamesLowercase], preventing BUSSID `err_file_exists` collisions.
      */
     fun makeUniqueFileName(candidate: String, existingNamesLowercase: MutableSet<String>): String {
         val lower = candidate.lowercase(Locale.US)
@@ -113,23 +132,42 @@ object FilenameSanitizer {
     }
 
     /**
-     * Normalizes Unicode accented characters to ASCII base characters and removes emojis/symbols.
+     * Classifies an audio candidate against BUSSID v4.8 verified format compatibility.
      */
-    private fun stripDiacriticsAndNonAscii(input: String): String {
-        val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
-        return buildString(decomposed.length) {
-            for (ch in decomposed) {
-                val type = Character.getType(ch)
-                if (type != Character.NON_SPACING_MARK.toInt() && ch.code in 0x20..0x7E) {
-                    append(ch)
-                }
-            }
+    fun classifyFormat(fileName: String, mimeType: String?): FormatSupportTier {
+        val ext = extensionOf(fileName)
+        if (ext in VERIFIED_EXTENSIONS) return FormatSupportTier.VERIFIED_BUSSID_48
+        if (ext in UNVERIFIED_EXTENSIONS) return FormatSupportTier.UNVERIFIED_REQUIRES_TRANSCODE
+
+        return when (mimeType?.lowercase(Locale.US)) {
+            "audio/mpeg", "audio/mp3",
+            "audio/ogg", "application/ogg",
+            "audio/wav", "audio/x-wav", "audio/wave",
+            "audio/aiff", "audio/x-aiff" -> FormatSupportTier.VERIFIED_BUSSID_48
+
+            "audio/mp4", "audio/x-m4a", "audio/m4a",
+            "audio/aac", "audio/aacp",
+            "audio/flac", "audio/x-flac" -> FormatSupportTier.UNVERIFIED_REQUIRES_TRANSCODE
+
+            else -> FormatSupportTier.UNSUPPORTED
         }
     }
 
     /**
-     * Infers the lowercase file extension without dot, or empty string if absent.
+     * True for any recognized audio format (both verified and unverified) so SAF scanners can
+     * detect and transparently warn users about `.m4a`/`.aac`/`.flac` files instead of hiding them.
      */
+    fun isRecognizedAudio(fileName: String, mimeType: String?): Boolean {
+        return classifyFormat(fileName, mimeType) != FormatSupportTier.UNSUPPORTED
+    }
+
+    /**
+     * True strictly for BUSSID 4.8 verified pass-through formats (`.mp3`, `.ogg`, `.wav`, `.aif`, `.aiff`).
+     */
+    fun isVerifiedBussidFormat(fileName: String, mimeType: String?): Boolean {
+        return classifyFormat(fileName, mimeType) == FormatSupportTier.VERIFIED_BUSSID_48
+    }
+
     fun extensionOf(fileName: String): String {
         val base = fileName.substringAfterLast('/').substringAfterLast('\\')
         val dot = base.lastIndexOf('.')
@@ -141,31 +179,58 @@ object FilenameSanitizer {
     }
 
     /**
-     * Returns true if the filename or MIME type represents a supported BUSSID audio format.
+     * Returns canonical extension derived from filename or MIME type.
      */
-    fun isSupportedAudio(fileName: String, mimeType: String?): Boolean {
+    fun canonicalExtension(fileName: String, sourceMimeType: String?): String {
         val ext = extensionOf(fileName)
-        if (ext in SUPPORTED_EXTENSIONS) return true
-        return mimeType?.lowercase(Locale.US) in setOf(
-            "audio/mpeg",
-            "audio/mp3",
-            "audio/mp4",
-            "audio/x-m4a",
-            "audio/m4a",
-            "audio/aac"
-        )
+        if (ext in ALL_RECOGNIZED_AUDIO_EXTENSIONS) return ext
+        return when (sourceMimeType?.lowercase(Locale.US)) {
+            "audio/ogg", "application/ogg" -> "ogg"
+            "audio/wav", "audio/x-wav", "audio/wave" -> "wav"
+            "audio/aiff", "audio/x-aiff" -> "aiff"
+            "audio/mp4", "audio/x-m4a", "audio/m4a" -> "m4a"
+            "audio/aac", "audio/aacp" -> "aac"
+            "audio/flac", "audio/x-flac" -> "flac"
+            else -> "mp3"
+        }
     }
 
     /**
      * Returns canonical MIME type for MediaStore insertion.
      */
     fun canonicalMimeType(fileName: String, sourceMimeType: String?): String {
-        return when (extensionOf(fileName)) {
+        return when (canonicalExtension(fileName, sourceMimeType)) {
+            "ogg" -> "audio/ogg"
+            "wav" -> "audio/wav"
+            "aif", "aiff" -> "audio/aiff"
             "m4a" -> "audio/mp4"
-            "mp3" -> "audio/mpeg"
-            else -> when (sourceMimeType?.lowercase(Locale.US)) {
-                "audio/mp4", "audio/x-m4a", "audio/m4a", "audio/aac" -> "audio/mp4"
-                else -> "audio/mpeg"
+            "aac" -> "audio/aac"
+            "flac" -> "audio/flac"
+            else -> "audio/mpeg"
+        }
+    }
+
+    /**
+     * Guards against ever writing to BUSSID's private folders or database files.
+     */
+    fun assertSafeRelativeMusicPath(relativePath: String) {
+        val normalized = relativePath.trim('/')
+        require(normalized.startsWith("Music/BUSSID/")) {
+            "Refusing to write outside Music/BUSSID/: $relativePath"
+        }
+        require(FORBIDDEN_BUSSID_TARGETS.none { normalized.contains(it, ignoreCase = true) }) {
+            "Forbidden private BUSSID path blocked: $relativePath"
+        }
+    }
+
+    private fun stripDiacriticsAndNonAscii(input: String): String {
+        val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
+        return buildString(decomposed.length) {
+            for (ch in decomposed) {
+                val type = Character.getType(ch)
+                if (type != Character.NON_SPACING_MARK.toInt() && ch.code in 0x20..0x7E) {
+                    append(ch)
+                }
             }
         }
     }

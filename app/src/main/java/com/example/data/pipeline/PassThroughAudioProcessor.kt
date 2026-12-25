@@ -1,5 +1,6 @@
 package com.example.data.pipeline
 
+import com.example.data.model.FormatSupportTier
 import com.example.data.storage.FilenameSanitizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -10,37 +11,53 @@ import java.io.OutputStream
 import java.security.MessageDigest
 
 /**
- * Default MVP [AudioProcessor] implementation that performs lossless pass-through copying
- * for `.mp3` and `.m4a` files with:
- * - Metadata validation (supported extension/MIME type, non-zero known size)
- * - Container header sniffing (ID3 / MPEG frame sync for MP3, `ftyp` box for M4A)
- * - Streaming SHA-256 digest calculation in a single pass with zero full-file RAM buffering
+ * Default BUSSID v4.8 [AudioProcessor]:
+ * - Verified formats (`.mp3`, `.ogg`, `.wav`, `.aif`, `.aiff`): validated lossless pass-through copy
+ *   with magic-header checks and streaming SHA-256 computation.
+ * - Unverified formats (`.m4a`, `.aac`, `.flac`): routed to [transcodeHook] to convert to
+ *   MP3 (44.1 kHz, 128–192 kbps) instead of unsafe pass-through copying.
  */
 class PassThroughAudioProcessor(
+    override val transcodeHook: AudioTranscodeHook = UnconfiguredMp3TranscodeHook(),
     private val bufferSizeBytes: Int = DEFAULT_BUFFER_SIZE
 ) : AudioProcessor {
 
-    override val processorName: String = "PassThroughAudioProcessor"
+    override val processorName: String = if (transcodeHook.isAvailable) {
+        "PassThrough + ${transcodeHook.engineName}"
+    } else {
+        "PassThrough (BUSSID 4.8 Verified) + MP3 Transcode Hook"
+    }
 
     override fun validateMetadata(request: AudioProcessingRequest): AudioValidationResult {
         if (request.sourceDisplayName.isBlank()) {
             return AudioValidationResult.Invalid("Empty track filename")
         }
-        // Size may be -1 when unknown (e.g. streamed ZIP entry); reject explicit 0-byte files.
         if (request.expectedSizeBytes == 0L) {
             return AudioValidationResult.Invalid("Zero-byte audio file")
         }
-        if (!FilenameSanitizer.isSupportedAudio(request.sourceDisplayName, request.sourceMimeType)) {
-            return AudioValidationResult.Invalid(
-                "Unsupported format for '${request.sourceDisplayName}' (only MP3 and M4A allowed)"
-            )
+        val tier = FilenameSanitizer.classifyFormat(request.sourceDisplayName, request.sourceMimeType)
+        val ext = FilenameSanitizer.canonicalExtension(request.sourceDisplayName, request.sourceMimeType)
+        val mime = FilenameSanitizer.canonicalMimeType(request.sourceDisplayName, request.sourceMimeType)
+
+        return when (tier) {
+            FormatSupportTier.VERIFIED_BUSSID_48 ->
+                AudioValidationResult.ValidPassThrough(
+                    resolvedMimeType = mime,
+                    resolvedExtension = ext
+                )
+
+            FormatSupportTier.UNVERIFIED_REQUIRES_TRANSCODE ->
+                AudioValidationResult.NeedsTranscode(
+                    sourceExtension = ext,
+                    sourceMimeType = mime,
+                    targetProfile = Mp3TranscodeProfile()
+                )
+
+            FormatSupportTier.UNSUPPORTED ->
+                AudioValidationResult.Invalid(
+                    "Unsupported format for '${request.sourceDisplayName}' (verified: MP3, OGG, WAV, AIF, AIFF)"
+                )
         }
-        val mime = FilenameSanitizer.canonicalMimeType(
-            request.sourceDisplayName,
-            request.sourceMimeType
-        )
-        val ext = if (mime == "audio/mp4") "m4a" else "mp3"
-        return AudioValidationResult.Valid(resolvedMimeType = mime, resolvedExtension = ext)
     }
 
     override suspend fun process(
@@ -49,35 +66,64 @@ class PassThroughAudioProcessor(
         output: OutputStream,
         onProgressBytes: (Long) -> Unit
     ): AudioProcessingResult = withContext(Dispatchers.IO) {
-        val validation = validateMetadata(request)
-        if (validation is AudioValidationResult.Invalid) {
-            return@withContext AudioProcessingResult.Failure(validation.reason)
-        }
-        val valid = validation as AudioValidationResult.Valid
+        when (val validation = validateMetadata(request)) {
+            is AudioValidationResult.Invalid ->
+                AudioProcessingResult.Failure(validation.reason)
 
-        try {
+            is AudioValidationResult.NeedsTranscode ->
+                transcodeHook.transcodeToMp3(
+                    request = request,
+                    profile = validation.targetProfile,
+                    input = input,
+                    output = output,
+                    onProgressBytes = onProgressBytes
+                )
+
+            is AudioValidationResult.ValidPassThrough ->
+                copyVerifiedAudio(request, validation, input, output, onProgressBytes)
+        }
+    }
+
+    private suspend fun copyVerifiedAudio(
+        request: AudioProcessingRequest,
+        valid: AudioValidationResult.ValidPassThrough,
+        input: InputStream,
+        output: OutputStream,
+        onProgressBytes: (Long) -> Unit
+    ): AudioProcessingResult {
+        return try {
             val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(bufferSizeBytes)
             var totalBytes = 0L
-            var headerChecked = false
-            val headerSample = ByteArray(HEADER_SAMPLE_BYTES)
-            var headerFilled = 0
+            var headerValidated = false
+            var firstChunkBytes = ByteArray(0)
 
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val read = input.read(buffer)
                 if (read <= 0) break
 
-                if (!headerChecked) {
-                    val toCopy = minOf(read, HEADER_SAMPLE_BYTES - headerFilled)
-                    System.arraycopy(buffer, 0, headerSample, headerFilled, toCopy)
-                    headerFilled += toCopy
-                    if (headerFilled >= MIN_HEADER_BYTES) {
-                        headerChecked = true
-                        if (!looksLikeValidAudioHeader(headerSample, headerFilled, valid.resolvedExtension)) {
-                            return@withContext AudioProcessingResult.Failure(
-                                "File header does not match valid ${valid.resolvedExtension.uppercase()} audio"
+                if (!headerValidated) {
+                    firstChunkBytes = if (firstChunkBytes.isEmpty() && read >= MIN_HEADER_BYTES) {
+                        buffer.copyOfRange(0, read)
+                    } else {
+                        val combined = ByteArray(minOf(firstChunkBytes.size + read, bufferSizeBytes))
+                        System.arraycopy(firstChunkBytes, 0, combined, 0, firstChunkBytes.size)
+                        val remaining = combined.size - firstChunkBytes.size
+                        if (remaining > 0) {
+                            System.arraycopy(buffer, 0, combined, firstChunkBytes.size, minOf(read, remaining))
+                        }
+                        combined
+                    }
+
+                    if (firstChunkBytes.size >= MIN_HEADER_BYTES) {
+                        if (looksLikeNonAudioImposter(firstChunkBytes)) {
+                            return AudioProcessingResult.Failure(
+                                "File '${request.sourceDisplayName}' is not valid audio (detected HTML/XML/image/archive content)"
                             )
+                        }
+                        if (looksLikeVerifiedHeader(firstChunkBytes, firstChunkBytes.size, valid.resolvedExtension)) {
+                            headerValidated = true
                         }
                     }
                 }
@@ -89,21 +135,26 @@ class PassThroughAudioProcessor(
             }
 
             if (totalBytes <= 0L) {
-                return@withContext AudioProcessingResult.Failure("Stream produced zero bytes")
+                return AudioProcessingResult.Failure("Stream produced zero bytes")
             }
-
-            if (!headerChecked && !looksLikeValidAudioHeader(headerSample, headerFilled, valid.resolvedExtension)) {
-                return@withContext AudioProcessingResult.Failure(
-                    "Truncated or invalid ${valid.resolvedExtension.uppercase()} file header"
+            if (!headerValidated && looksLikeNonAudioImposter(firstChunkBytes)) {
+                return AudioProcessingResult.Failure(
+                    "File '${request.sourceDisplayName}' is not valid ${valid.resolvedExtension.uppercase()} audio"
+                )
+            }
+            if (!headerValidated && firstChunkBytes.size < MIN_HEADER_BYTES) {
+                return AudioProcessingResult.Failure(
+                    "Truncated or empty ${valid.resolvedExtension.uppercase()} file"
                 )
             }
 
             output.flush()
-            val sha256Hex = digest.digest().toHexString()
             AudioProcessingResult.Success(
                 bytesWritten = totalBytes,
-                sha256Hex = sha256Hex,
-                mimeType = valid.resolvedMimeType
+                sha256Hex = digest.digest().toHexString(),
+                mimeType = valid.resolvedMimeType,
+                outputExtension = valid.resolvedExtension,
+                wasConverted = false
             )
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
@@ -115,40 +166,70 @@ class PassThroughAudioProcessor(
         }
     }
 
-    /**
-     * Lightweight magic-byte inspection so renamed text/HTML/image files aren't copied into BUSSID.
-     */
-    private fun looksLikeValidAudioHeader(header: ByteArray, length: Int, ext: String): Boolean {
+    private fun looksLikeNonAudioImposter(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return true // PNG
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return true               // JPEG
+        if (b0 == 0x25 && b1 == 0x50 && b2 == 0x44 && b3 == 0x46) return true // PDF
+        if (b0 == 0x50 && b1 == 0x4B && b2 == 0x03 && b3 == 0x04) return true // ZIP
+
+        val lower = String(bytes, 0, minOf(bytes.size, 32), Charsets.ISO_8859_1)
+            .trimStart()
+            .lowercase()
+        return lower.startsWith("<!doctype") || lower.startsWith("<html") || lower.startsWith("<?xml")
+    }
+
+    private fun looksLikeVerifiedHeader(header: ByteArray, length: Int, ext: String): Boolean {
         if (length < MIN_HEADER_BYTES) return false
         return when (ext) {
             "mp3" -> isMp3Header(header, length)
-            "m4a" -> isMp4M4aHeader(header, length)
+            "ogg" -> matchesAscii(header, 0, "OggS")
+            "wav" -> matchesAscii(header, 0, "RIFF") && matchesAscii(header, 8, "WAVE")
+            "aif", "aiff" -> matchesAscii(header, 0, "FORM") &&
+                (matchesAscii(header, 8, "AIFF") || matchesAscii(header, 8, "AIFC"))
             else -> false
         }
     }
 
-    private fun isMp3Header(header: ByteArray, length: Int): Boolean {
-        // ID3v2 tag header ("ID3")
-        if (length >= 3 &&
-            header[0] == 'I'.code.toByte() &&
-            header[1] == 'D'.code.toByte() &&
-            header[2] == '3'.code.toByte()
-        ) {
-            return true
+    private fun matchesAscii(bytes: ByteArray, offset: Int, token: String): Boolean {
+        if (bytes.size < offset + token.length) return false
+        for (i in token.indices) {
+            if (bytes[offset + i] != token[i].code.toByte()) return false
         }
-        // Raw MPEG audio frame sync (11 set bits: 0xFF followed by 0xE0..0xFF)
-        val b0 = header[0].toInt() and 0xFF
-        val b1 = header[1].toInt() and 0xFF
-        return b0 == 0xFF && (b1 and 0xE0) == 0xE0
+        return true
     }
 
-    private fun isMp4M4aHeader(header: ByteArray, length: Int): Boolean {
-        // ISO BMFF / MP4 / M4A container has 'ftyp' at bytes 4..7
-        return length >= 8 &&
-            header[4] == 'f'.code.toByte() &&
-            header[5] == 't'.code.toByte() &&
-            header[6] == 'y'.code.toByte() &&
-            header[7] == 'p'.code.toByte()
+    private fun isMp3Header(header: ByteArray, length: Int): Boolean {
+        if (matchesAscii(header, 0, "ID3") ||
+            matchesAscii(header, 0, "RIFF") ||
+            matchesAscii(header, 0, "APET")
+        ) return true
+
+        var i = 0
+        while (i < length - 3) {
+            val b0 = header[i].toInt() and 0xFF
+            val b1 = header[i + 1].toInt() and 0xFF
+            val b2 = header[i + 2].toInt() and 0xFF
+            if (b0 == 0xFF && (b1 and 0xE0) == 0xE0) {
+                val versionBits = (b1 ushr 3) and 0x03
+                val layerBits = (b1 ushr 1) and 0x03
+                val bitrateIdx = (b2 ushr 4) and 0x0F
+                val sampleRateIdx = (b2 ushr 2) and 0x03
+                if (versionBits != 1 && layerBits != 0 && bitrateIdx != 0x0F && sampleRateIdx != 3) {
+                    return true
+                }
+            }
+            if (header[i] == 'I'.code.toByte() &&
+                header[i + 1] == 'D'.code.toByte() &&
+                header[i + 2] == '3'.code.toByte()
+            ) return true
+            i++
+        }
+        return false
     }
 
     private fun ByteArray.toHexString(): String {
@@ -163,8 +244,7 @@ class PassThroughAudioProcessor(
     }
 
     companion object {
-        private const val DEFAULT_BUFFER_SIZE = 64 * 1024 // 64 KB streaming buffer
-        private const val HEADER_SAMPLE_BYTES = 16
+        private const val DEFAULT_BUFFER_SIZE = 64 * 1024
         private const val MIN_HEADER_BYTES = 8
     }
 }
