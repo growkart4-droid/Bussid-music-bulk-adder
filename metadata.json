@@ -1,0 +1,6 @@
+{
+  "name": "BUSSID Music",
+  "description": "Scoped Storage compliant bulk music importer and playlist organizer for Bus Simulator Indonesia players.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

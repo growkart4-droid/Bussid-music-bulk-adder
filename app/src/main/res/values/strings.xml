@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BUSSID Music</string>
+    <string name="app_title_full">BUSSID Bulk Music Importer</string>
+    <string name="app_tagline">Safe Scoped Storage audio deck for Bus Simulator Indonesia</string>
+
+    <!-- Navigation -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_import">Import</string>
+    <string name="nav_history">History</string>
+
+    <!-- Dashboard -->
+    <string name="dashboard_badge_scoped">Scoped Storage Safe</string>
+    <string name="dashboard_hero_title">Coach Audio Deck</string>
+    <string name="dashboard_hero_subtitle">Organize MP3 &amp; M4A packs straight into Music/BUSSID/</string>
+    <string name="dashboard_cta_new_import">New Bulk Import</string>
+    <string name="dashboard_stat_packs">Imported Packs</string>
+    <string name="dashboard_stat_tracks">Total Tracks</string>
+    <string name="dashboard_stat_data_imported">Library Size</string>
+    <string name="dashboard_storage_title">Device Storage</string>
+    <string name="dashboard_storage_available">%1$s free of %2$s</string>
+    <string name="dashboard_storage_used">%1$d%% used</string>
+    <string name="dashboard_recent_title">Recent Batches</string>
+    <string name="dashboard_view_all">View all</string>
+    <string name="dashboard_empty_title">No music packs yet</string>
+    <string name="dashboard_empty_body">Import a folder, multi-selected tracks, or a ZIP pack to build your BUSSID playlist.</string>
+    <string name="dashboard_guardrail_title">Zero OBB or Android/data access</string>
+    <string name="dashboard_guardrail_body">Uses SAF readers &amp; MediaStore writers only. Every batch is logged for 1-tap rollback.</string>
+    <string name="cd_toggle_theme">Toggle dark or light theme</string>
+    <string name="cd_hero_banner">Night highway luxury coach audio deck banner</string>
+    <string name="cd_empty_illustration">Organized audio cassettes and folder stack illustration</string>
+
+    <!-- Import Setup -->
+    <string name="import_screen_title">Bulk Import Setup</string>
+    <string name="import_section_source">1. Choose Source</string>
+    <string name="import_source_folder">Folder</string>
+    <string name="import_source_folder_desc">Pick a folder with MP3/M4A files via SAF</string>
+    <string name="import_source_files">Audio Files</string>
+    <string name="import_source_files_desc">Multi-select individual MP3 or M4A tracks</string>
+    <string name="import_source_zip">ZIP Pack</string>
+    <string name="import_source_zip_desc">Stream and extract audio from a .zip archive</string>
+    <string name="import_change_source">Change</string>
+    <string name="import_source_ready">Ready to import</string>
+    <string name="import_source_none">Tap a source card above to grant temporary SAF read access.</string>
+    <string name="import_scanning_source">Scanning source for MP3 &amp; M4A tracks…</string>
+    <string name="import_found_tracks">%1$d audio track(s) detected</string>
+    <string name="import_zip_ready">ZIP archive selected (%1$s) — entries scanned during import</string>
+
+    <string name="import_section_playlist">2. Playlist Folder</string>
+    <string name="import_playlist_label">Destination playlist name</string>
+    <string name="import_playlist_placeholder">e.g. Highway Mix</string>
+    <string name="import_playlist_preview">Output: Music/BUSSID/%1$s/</string>
+
+    <string name="import_section_options">3. Pipeline Options</string>
+    <string name="import_opt_dedupe_title">Deduplicate by SHA-256</string>
+    <string name="import_opt_dedupe_desc">Skip exact duplicate audio files already logged in your manifest or current batch.</string>
+    <string name="import_opt_sanitize_title">Sanitize filenames</string>
+    <string name="import_opt_sanitize_desc">Strip emojis, accents, and invalid symbols for reliable ASCII playback in BUSSID.</string>
+    <string name="import_opt_chunk_title">Batch chunking</string>
+    <string name="import_opt_chunk_desc">Yield briefly and flush manifest checkpoints after each chunk for stability.</string>
+    <string name="import_chunk_50">50 / chunk</string>
+    <string name="import_chunk_100">100 / chunk</string>
+    <string name="import_chunk_all">All at once</string>
+    <string name="import_start_cta">Start Bulk Import</string>
+    <string name="import_busy_cta">Import Already Running</string>
+    <string name="import_pipeline_note">Processor: PassThroughAudioProcessor (MP3/M4A validated copy; Media3/FFmpeg pluggable)</string>
+    <string name="import_notif_rationale_title">Show Import Progress?</string>
+    <string name="import_notif_rationale_body">Allow notifications on Android 13+ to see live progress, pause, resume, or cancel large imports from the shade. Imports still work if declined.</string>
+    <string name="import_notif_allow">Allow &amp; Start</string>
+    <string name="import_notif_skip">Start Without Notification</string>
+    <string name="import_notif_denied_notice">Notification permission denied — track live progress on the History screen.</string>
+
+    <!-- History & Live Progress -->
+    <string name="history_screen_title">Progress &amp; History</string>
+    <string name="history_active_title">Active Import</string>
+    <string name="history_status_scanning">Scanning</string>
+    <string name="history_status_running">Importing</string>
+    <string name="history_status_paused">Paused</string>
+    <string name="history_status_completed">Completed</string>
+    <string name="history_status_cancelled">Cancelled</string>
+    <string name="history_status_failed">Failed</string>
+    <string name="history_stat_processed">Processed</string>
+    <string name="history_stat_skipped">Skipped</string>
+    <string name="history_stat_failed">Failed</string>
+    <string name="history_stat_total">Total</string>
+    <string name="history_chunk_label">Chunk %1$d/%2$d</string>
+    <string name="history_action_pause">Pause</string>
+    <string name="history_action_resume">Resume</string>
+    <string name="history_action_cancel">Cancel</string>
+    <string name="history_action_dismiss">Dismiss</string>
+    <string name="history_action_rollback">Rollback</string>
+    <string name="history_manifest_heading">Batch Manifests</string>
+    <string name="history_manifest_path">Music/BUSSID/%1$s/</string>
+    <string name="history_track_count">%1$d tracks • %2$s</string>
+    <string name="history_show_tracks">Show logged URIs</string>
+    <string name="history_hide_tracks">Hide logged URIs</string>
+    <string name="history_empty_title">Manifest is empty</string>
+    <string name="history_empty_body">Every completed or partial batch is recorded here with its exact MediaStore URIs and SHA-256 hashes for safe 1-tap rollback.</string>
+    <string name="rollback_dialog_title">Rollback this pack?</string>
+    <string name="rollback_dialog_body">This will permanently delete only the %1$d MediaStore audio file(s) logged in \"%2$s\" and remove its manifest entry. Other files in Music/BUSSID/ will not be touched.</string>
+    <string name="rollback_confirm">Delete %1$d Tracks</string>
+    <string name="rollback_cancel">Keep Pack</string>
+    <string name="rollback_result_snackbar">Removed %1$d track(s) (%2$d already missing)</string>
+
+    <!-- Foreground Service Notification -->
+    <string name="notif_channel_name">Bulk Music Imports</string>
+    <string name="notif_channel_desc">Shows live progress and controls while importing BUSSID audio packs.</string>
+    <string name="notif_title_importing">Importing to %1$s</string>
+    <string name="notif_title_paused">Import paused (%1$s)</string>
+    <string name="notif_title_scanning">Scanning %1$s…</string>
+    <string name="notif_title_done">Imported %1$d track(s) to %2$s</string>
+    <string name="notif_title_cancelled">Import cancelled (%1$s)</string>
+    <string name="notif_title_failed">Import failed (%1$s)</string>
+    <string name="notif_progress_body">%1$d/%2$d • %3$d skipped • %4$d failed</string>
+</resources>
