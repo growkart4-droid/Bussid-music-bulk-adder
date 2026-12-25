@@ -109,6 +109,8 @@ fun BussidAppShell(
     val batches by viewModel.batches.collectAsStateWithLifecycle()
     val activeProgress by viewModel.activeProgress.collectAsStateWithLifecycle()
     val rollingBackBatchId by viewModel.rollingBackBatchId.collectAsStateWithLifecycle()
+    val isExportingBundle by viewModel.isExportingBundle.collectAsStateWithLifecycle()
+    val bundleExportResult by viewModel.bundleExportResult.collectAsStateWithLifecycle()
     val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
     val updateSettings by viewModel.updateSettings.collectAsStateWithLifecycle()
     val updateResult by viewModel.updateResult.collectAsStateWithLifecycle()
@@ -299,11 +301,15 @@ fun BussidAppShell(
                             progress = activeProgress,
                             batches = batches,
                             rollingBackBatchId = rollingBackBatchId,
+                            isExportingBundle = isExportingBundle,
+                            bundleExportResult = bundleExportResult,
                             onPause = { viewModel.pauseImport(context) },
                             onResume = { viewModel.resumeImport(context) },
                             onCancel = { viewModel.cancelImport(context) },
                             onDismissProgress = viewModel::dismissCompletedProgress,
-                            onConfirmRollback = viewModel::rollbackBatch
+                            onConfirmRollback = viewModel::rollbackBatch,
+                            onExportBundle = { uri, batch, name -> viewModel.exportBundle(uri, batch, name) },
+                            onDismissBundleResult = viewModel::dismissBundleExportResult
                         )
                     }
                 }

@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import com.example.data.export.BussidBundleExporter
 import com.example.data.manifest.ManifestManager
 import com.example.data.pipeline.AudioProcessor
 import com.example.data.pipeline.PassThroughAudioProcessor
@@ -29,6 +30,7 @@ class AppContainer(context: Context) {
     )
 
     val importController: ImportController = ImportController()
+    val bundleExporter: BussidBundleExporter = BussidBundleExporter(context)
     val themePreferences: ThemePreferences = ThemePreferences(context)
     val appUpdateChecker: AppUpdateChecker = AppUpdateChecker(context)
 }

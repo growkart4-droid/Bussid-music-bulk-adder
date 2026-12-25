@@ -8,7 +8,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
+import com.example.data.export.BussidBundleExporter
 import com.example.data.manifest.ManifestManager
+import com.example.data.model.BundleExportResult
 import com.example.data.model.ChunkOption
 import com.example.data.model.CollisionPolicy
 import com.example.data.model.CollisionRiskReport
@@ -94,6 +96,7 @@ sealed class UiEvent {
 class MainViewModel(
     private val manifestManager: ManifestManager,
     private val storageRepository: StorageRepository,
+    private val bundleExporter: BussidBundleExporter,
     private val importController: ImportController,
     private val themePreferences: ThemePreferences,
     private val appUpdateChecker: AppUpdateChecker,
@@ -122,6 +125,12 @@ class MainViewModel(
 
     private val _rollingBackBatchId = MutableStateFlow<String?>(null)
     val rollingBackBatchId: StateFlow<String?> = _rollingBackBatchId.asStateFlow()
+
+    private val _isExportingBundle = MutableStateFlow(false)
+    val isExportingBundle: StateFlow<Boolean> = _isExportingBundle.asStateFlow()
+
+    private val _bundleExportResult = MutableStateFlow<BundleExportResult?>(null)
+    val bundleExportResult: StateFlow<BundleExportResult?> = _bundleExportResult.asStateFlow()
 
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
@@ -512,6 +521,40 @@ class MainViewModel(
         }
     }
 
+    fun exportBundle(destinationUri: Uri, targetBatch: ImportBatchManifest?, suggestedFileName: String) {
+        if (_isExportingBundle.value) return
+        val sourceBatches = if (targetBatch != null) {
+            listOf(targetBatch)
+        } else {
+            manifestManager.batches.value
+        }
+        if (sourceBatches.isEmpty()) {
+            _events.tryEmit(UiEvent.ShowMessage("No imported batches available to export."))
+            return
+        }
+        _isExportingBundle.value = true
+        viewModelScope.launch {
+            try {
+                val result = bundleExporter.exportBundleToZip(
+                    destinationUri = destinationUri,
+                    batches = sourceBatches,
+                    suggestedFileName = suggestedFileName,
+                    activePlaylistName = targetBatch?.playlistName
+                        ?: importController.progress.value.playlistName.takeIf { it.isNotBlank() }
+                )
+                _bundleExportResult.value = result
+            } catch (t: Throwable) {
+                _events.emit(UiEvent.ShowMessage(t.message ?: "Bundle export failed."))
+            } finally {
+                _isExportingBundle.value = false
+            }
+        }
+    }
+
+    fun dismissBundleExportResult() {
+        _bundleExportResult.value = null
+    }
+
     companion object {
         fun factory(container: AppContainer): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
@@ -520,6 +563,7 @@ class MainViewModel(
                     return MainViewModel(
                         manifestManager = container.manifestManager,
                         storageRepository = container.storageRepository,
+                        bundleExporter = container.bundleExporter,
                         importController = container.importController,
                         themePreferences = container.themePreferences,
                         appUpdateChecker = container.appUpdateChecker,

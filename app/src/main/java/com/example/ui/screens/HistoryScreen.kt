@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -45,10 +48,12 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -86,6 +91,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.BundleExportResult
 import com.example.data.model.ImportBatchManifest
 import com.example.data.model.ImportJobProgress
 import com.example.data.model.ImportJobStatus
@@ -106,15 +112,40 @@ fun HistoryScreen(
     progress: ImportJobProgress,
     batches: List<ImportBatchManifest>,
     rollingBackBatchId: String?,
+    isExportingBundle: Boolean,
+    bundleExportResult: BundleExportResult?,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
     onDismissProgress: () -> Unit,
     onConfirmRollback: (ImportBatchManifest) -> Unit,
+    onExportBundle: (Uri, ImportBatchManifest?, String) -> Unit,
+    onDismissBundleResult: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val status = BussidThemeTokens.status
     var pendingRollbackBatch by remember { mutableStateOf<ImportBatchManifest?>(null) }
+    var pendingExportBatch by remember { mutableStateOf<ImportBatchManifest?>(null) }
+    var pendingExportFileName by remember { mutableStateOf("bussid_v48_bundle.zip") }
+
+    val createBundleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            onExportBundle(uri, pendingExportBatch, pendingExportFileName)
+        }
+    }
+
+    fun requestBundleExport(batch: ImportBatchManifest?) {
+        pendingExportBatch = batch
+        pendingExportFileName = if (batch != null) {
+            "bussid_${batch.sanitizedPlaylistName.lowercase().replace(' ', '_')}_bundle.zip"
+        } else {
+            "bussid_v48_bundle.zip"
+        }
+        createBundleLauncher.launch(pendingExportFileName)
+    }
+
     val previewEmpty = if (LocalInspectionMode.current) {
         painterResource(R.drawable.img_empty_library)
     } else null
@@ -161,9 +192,28 @@ fun HistoryScreen(
                             ((progress.status == ImportJobStatus.CANCELLED || progress.status == ImportJobStatus.FAILED) &&
                                 progress.processedCount > 0)
                         if (showPickerSummary) {
-                            ReadyForBussidPickerCard(progress = progress)
+                            val matchingBatch = batches.firstOrNull { it.batchId == progress.batchId }
+                            ReadyForBussidPickerCard(
+                                progress = progress,
+                                isExportingBundle = isExportingBundle,
+                                canExportBundle = batches.isNotEmpty(),
+                                onExportBundleClick = { requestBundleExport(matchingBatch) }
+                            )
                         }
                     }
+                }
+            }
+
+            // Secondary Backup / ADB / Root Bundle Export Deck
+            if (batches.isNotEmpty()) {
+                item {
+                    BundleExportCard(
+                        batchCount = batches.size,
+                        trackCount = batches.sumOf { it.tracks.size },
+                        isExporting = isExportingBundle,
+                        disabled = progress.isActive || isExportingBundle,
+                        onExportAllClick = { requestBundleExport(null) }
+                    )
                 }
             }
 
@@ -233,7 +283,9 @@ fun HistoryScreen(
                         isFirst = index == 0,
                         isLast = index == batches.lastIndex,
                         isRollingBack = rollingBackBatchId == batch.batchId,
-                        rollbackDisabled = rollingBackBatchId != null || progress.isActive,
+                        rollbackDisabled = rollingBackBatchId != null || progress.isActive || isExportingBundle,
+                        exportDisabled = progress.isActive || isExportingBundle,
+                        onExportClick = { requestBundleExport(batch) },
                         onRollbackClick = { pendingRollbackBatch = batch }
                     )
                 }
@@ -347,6 +399,154 @@ fun HistoryScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                }
+            }
+        }
+    }
+
+    // Verified BUSSID v4.8 Bundle Export Result Bottom Sheet
+    bundleExportResult?.let { result ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onDismissBundleResult,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (result.integrityVerified) status.verifiedContainer else status.unverifiedContainer,
+                        border = BorderStroke(
+                            1.dp,
+                            (if (result.integrityVerified) status.verified else status.unverified).copy(alpha = 0.45f)
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (result.integrityVerified) Icons.Rounded.Verified else Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = if (result.integrityVerified) status.verified else status.unverified,
+                            modifier = Modifier
+                                .padding(12.dp)
+                                .size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.bundle_result_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = result.fileName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                StatusPill(
+                    text = if (result.integrityVerified) {
+                        stringResource(R.string.bundle_result_verified)
+                    } else {
+                        stringResource(R.string.bundle_result_warnings)
+                    },
+                    containerColor = if (result.integrityVerified) status.verifiedContainer else status.unverifiedContainer,
+                    contentColor = if (result.integrityVerified) status.onVerifiedContainer else status.onUnverifiedContainer,
+                    borderColor = (if (result.integrityVerified) status.verified else status.unverified).copy(alpha = 0.4f),
+                    leadingIcon = if (result.integrityVerified) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CountChip(
+                        label = "Playlists",
+                        value = result.playlistCount,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    CountChip(
+                        label = "Track IDs",
+                        value = result.trackCount,
+                        color = status.verified,
+                        modifier = Modifier.weight(1f)
+                    )
+                    CountChip(
+                        label = "Bundled",
+                        value = result.audioFilesBundled,
+                        color = status.converted,
+                        modifier = Modifier.weight(1f)
+                    )
+                    CountChip(
+                        label = "Missing",
+                        value = result.missingAudioCount,
+                        color = if (result.missingAudioCount > 0) status.danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Text(
+                    text = "${stringResource(R.string.bundle_result_contents)} (${formatBytes(result.totalBytes)})",
+                    style = MaterialTheme.typography.bodySmall.tabular(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (result.nonMp3WarningCount > 0) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = status.unverifiedContainer,
+                        border = BorderStroke(1.dp, status.unverified.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "${result.nonMp3WarningCount} non-MP3 track(s) kept their original extension to avoid corrupting headers. Transcode to .mp3 (44.1 kHz, 128–192 kbps) for best BUSSID compatibility.",
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = status.onUnverifiedContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                if (result.integrityErrors.isNotEmpty()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = status.dangerContainer,
+                        border = BorderStroke(1.dp, status.danger.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = result.integrityErrors.joinToString("\n"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = status.onDangerContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = onDismissBundleResult,
+                    shape = PillShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("dismiss_bundle_result_button")
+                ) {
+                    Text("Done", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -699,6 +899,8 @@ private fun TimelineBatchItem(
     isLast: Boolean,
     isRollingBack: Boolean,
     rollbackDisabled: Boolean,
+    exportDisabled: Boolean,
+    onExportClick: () -> Unit,
     onRollbackClick: () -> Unit
 ) {
     val status = BussidThemeTokens.status
@@ -745,6 +947,8 @@ private fun TimelineBatchItem(
             batch = batch,
             isRollingBack = isRollingBack,
             rollbackDisabled = rollbackDisabled,
+            exportDisabled = exportDisabled,
+            onExportClick = onExportClick,
             onRollbackClick = onRollbackClick,
             modifier = Modifier.weight(1f)
         )
@@ -756,6 +960,8 @@ private fun BatchManifestCard(
     batch: ImportBatchManifest,
     isRollingBack: Boolean,
     rollbackDisabled: Boolean,
+    exportDisabled: Boolean,
+    onExportClick: () -> Unit,
     onRollbackClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -881,38 +1087,61 @@ private fun BatchManifestCard(
                     )
                 }
 
-                // Subtle outlined Coral Rollback button
-                OutlinedButton(
-                    onClick = onRollbackClick,
-                    enabled = !rollbackDisabled,
-                    shape = PillShape,
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = status.danger
-                    ),
-                    border = BorderStroke(
-                        1.dp,
-                        if (rollbackDisabled) status.border
-                        else status.danger.copy(alpha = 0.55f)
-                    ),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("rollback_button_${batch.batchId}")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isRollingBack) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = status.danger
-                        )
-                    } else {
+                    OutlinedButton(
+                        onClick = onExportClick,
+                        enabled = !exportDisabled,
+                        shape = PillShape,
+                        border = BorderStroke(1.dp, status.converted.copy(alpha = 0.45f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("export_batch_bundle_${batch.batchId}")
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            imageVector = Icons.Rounded.FolderZip,
+                            contentDescription = "Export bundle",
+                            tint = status.converted,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.history_action_rollback))
+
+                    // Subtle outlined Coral Rollback button
+                    OutlinedButton(
+                        onClick = onRollbackClick,
+                        enabled = !rollbackDisabled,
+                        shape = PillShape,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = status.danger
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (rollbackDisabled) status.border
+                            else status.danger.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("rollback_button_${batch.batchId}")
+                    ) {
+                        if (isRollingBack) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = status.danger
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.history_action_rollback))
+                    }
                 }
             }
 
@@ -962,7 +1191,105 @@ private fun BatchManifestCard(
 }
 
 @Composable
-private fun ReadyForBussidPickerCard(progress: ImportJobProgress) {
+private fun BundleExportCard(
+    batchCount: Int,
+    trackCount: Int,
+    isExporting: Boolean,
+    disabled: Boolean,
+    onExportAllClick: () -> Unit
+) {
+    val status = BussidThemeTokens.status
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = status.convertedContainer.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, status.converted.copy(alpha = 0.42f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bundle_export_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = status.converted.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, status.converted.copy(alpha = 0.35f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderZip,
+                        contentDescription = null,
+                        tint = status.converted,
+                        modifier = Modifier
+                            .padding(9.dp)
+                            .size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.bundle_export_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "$batchCount pack(s) • $trackCount track(s) • tracks.txt + playlists.txt + .m3u",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = status.converted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.bundle_export_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = onExportAllClick,
+                enabled = !disabled,
+                shape = PillShape,
+                border = BorderStroke(1.dp, status.converted.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = status.converted),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("export_all_bundle_button")
+            ) {
+                if (isExporting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = status.converted
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.bundle_export_working))
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderZip,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.bundle_export_action))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadyForBussidPickerCard(
+    progress: ImportJobProgress,
+    isExportingBundle: Boolean,
+    canExportBundle: Boolean,
+    onExportBundleClick: () -> Unit
+) {
     val status = BussidThemeTokens.status
     val clipboard = LocalClipboardManager.current
     var pathCopied by remember(progress.targetFolderPath) { mutableStateOf(false) }
@@ -1133,6 +1460,38 @@ private fun ReadyForBussidPickerCard(progress: ImportJobProgress) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            if (canExportBundle) {
+                OutlinedButton(
+                    onClick = onExportBundleClick,
+                    enabled = !isExportingBundle,
+                    shape = PillShape,
+                    border = BorderStroke(1.dp, status.converted.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = status.converted),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("picker_export_bundle_button")
+                ) {
+                    if (isExportingBundle) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = status.converted
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.bundle_export_working))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderZip,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.bundle_export_action))
+                    }
+                }
+            }
         }
     }
 }

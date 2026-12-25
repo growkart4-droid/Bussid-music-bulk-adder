@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TextFormat
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -223,6 +224,45 @@ fun ImportSetupScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // Explicit Unrooted vs Root/ADB Scoped Storage notice
+            item {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = status.convertedContainer.copy(alpha = 0.42f),
+                    border = BorderStroke(1.dp, status.converted.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scoped_storage_mode_notice")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = status.converted,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(18.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(R.string.import_scoped_mode_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = status.onConvertedContainer
+                            )
+                            Text(
+                                text = stringResource(R.string.import_scoped_mode_body),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = status.onConvertedContainer.copy(alpha = 0.88f)
+                            )
+                        }
+                    }
                 }
             }
 
