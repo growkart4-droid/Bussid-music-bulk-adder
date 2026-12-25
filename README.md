@@ -9,19 +9,17 @@ A Scoped Storage–compliant Android app built with **Kotlin**, **Jetpack Compos
 
 ## Download APK
 
-> **Replace `<YOUR_USERNAME>/<YOUR_REPO>` below with your GitHub username and repository name after pushing:**
+- **Included APK File (ready after GitHub push):**  
+  [Download `bussid-music-debug.apk`](apk/bussid-music-debug.apk) (open the link on GitHub and click **Download raw file** / **View raw**)
 
-- **Direct APK Redirect (Latest Release):**  
-  `https://github.com/<YOUR_USERNAME>/<YOUR_REPO>/releases/latest/download/bussid-music-debug.apk`
-- **All Releases Page:**  
-  `https://github.com/<YOUR_USERNAME>/<YOUR_REPO>/releases`
+- **GitHub Releases Direct Redirect (optional, via Actions):**  
+  Replace `<YOUR_USERNAME>/<YOUR_REPO>` with your repository path:
+  - `https://github.com/<YOUR_USERNAME>/<YOUR_REPO>/releases/latest/download/bussid-music-debug.apk`
+  - `https://github.com/<YOUR_USERNAME>/<YOUR_REPO>/releases`
 
-### How to activate the direct download link on GitHub
-1. Push this project to GitHub (using the AI Studio **GitHub** button).
-2. In your GitHub repository, either:
-   - Run the included **Build Android APK** GitHub Action (**Actions → Build Android APK → Run workflow**, or push a tag like `git tag v1.0.0 && git push origin v1.0.0`) to automatically attach `bussid-music-debug.apk` to a GitHub Release, **or**
-   - Upload `app/build/outputs/apk/debug/app-debug.apk` manually to a GitHub Release named `bussid-music-debug.apk`.
-3. Update `<YOUR_USERNAME>/<YOUR_REPO>` in the links above so anyone clicking the README link is redirected straight to the APK download.
+### How to publish automated Releases on GitHub
+1. Push this project to GitHub using the AI Studio **GitHub** button.
+2. In your GitHub repository, run **Actions → Build Android APK → Run workflow** (or push a tag like `git tag v1.0.0 && git push origin v1.0.0`) to automatically attach `bussid-music-debug.apk` to a GitHub Release.
 
 ---
 
